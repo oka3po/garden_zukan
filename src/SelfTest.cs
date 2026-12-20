@@ -1,0 +1,111 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace GardenZukan
+{
+    /// <summary>取り込みの読み取りなどの確かめ（GardenZukan.exe --selftest）</summary>
+    public static class SelfTest
+    {
+        static int failed;
+
+        static void Eq(string label, object expected, object actual)
+        {
+            var ok = Equals(Convert.ToString(expected), Convert.ToString(actual));
+            if (!ok) failed++;
+            Console.WriteLine((ok ? "OK   " : "NG   ") + label + (ok ? "" : "  期待: " + expected + "  実際: " + actual));
+        }
+
+        public static int Run()
+        {
+            var genres = Settings.DefaultGenres.ToList();
+            Eq("図鑑の件数 > 100", true, Catalog.Entries.Count > 100);
+            Eq("ジャンルの育て方", genres.Count, genres.Count(g => Catalog.Care.ContainsKey(g)));
+            Eq("図鑑のジャンルは既定のジャンル", 0, Catalog.Entries.Count(e => !genres.Contains(e.Genre)));
+            Eq("キーの重複なし", Catalog.Entries.Count, Catalog.Entries.Select(e => e.Key).Distinct().Count());
+            Eq("全項目に耐暑性", 0, Catalog.Entries.Count(e => e.Heat < 1 || e.Heat > 5));
+            Eq("全項目に耐寒温度", 0, Catalog.Entries.Count(e => !e.Cold.HasValue));
+
+            Eq("照合: クレマチス プリンセスダイアナ", "clematis_texensis", Catalog.Match("クレマチス プリンセスダイアナ")?.Key);
+            Eq("照合: ピエール・ドゥ・ロンサール", "climbrose", Catalog.Match("つるバラ ピエール・ドゥ・ロンサール 大苗")?.Key);
+            Eq("照合: つる + アイスバーグ", "climbrose", Catalog.Match("つるバラ アイスバーグ")?.Key);
+            Eq("照合: グラハムトーマス", "shrubrose", Catalog.Match("イングリッシュローズ グラハム・トーマス")?.Key);
+            Eq("照合: ひらがな", "olive", Catalog.Match("おりーぶ ルッカ")?.Key);
+            Eq("照合: 全角英数", "eucalyptus", Catalog.Match("ユーカリ　グニー　１０．５ｃｍポット")?.Key);
+            Eq("照合: なし", null, Catalog.Match("園芸用支柱 150cm"));
+            Eq("ジャンル推測: 図鑑なし", "オージープランツ", Catalog.GuessGenre("ドリアンドラ 苗", genres));
+            Eq("ジャンル推測: 果樹", "果樹", Catalog.GuessGenre("ザクロ 苗木", genres));
+
+            var (n1, c1) = Extract.SplitName("【送料無料】クレマチス 'プリンセス・ダイアナ' 3号ポット苗 ★数量限定★");
+            Eq("品種の分離 名前", "クレマチス", n1);
+            Eq("品種の分離 品種", "プリンセス・ダイアナ", c1);
+            var (n2, c2) = Extract.SplitName("バラ アイスバーグ 大苗 6号鉢");
+            Eq("品種の分離2 名前", "バラ", n2);
+            Eq("品種の分離2 品種", "アイスバーグ", c2);
+            var (n3, _) = Extract.SplitName("【楽天市場】グレビレア ムーンライト 5号 樹高50cm：花ひろばオンライン");
+            var (n4, c4) = Extract.SplitName("アジサイ アナベル");
+            Eq("先頭が図鑑の植物名", "アジサイ/アナベル", n4 + "/" + c4);
+            Eq("ショップ名を外す", true, n3.StartsWith("グレビレア"));
+
+            Eq("月: 5,6,10,11", "5〜6月、10〜11月", Catalog.Months(new[] { 5, 6, 10, 11 }));
+            Eq("月: 年をまたぐ", "11〜3月", Catalog.Months(new[] { 11, 12, 1, 2, 3 }));
+            Eq("月: 1つ", "4月", Catalog.Months(new[] { 4 }));
+            Eq("耐寒の段階", "強い（-15℃）", Catalog.ColdLabel(-15));
+
+            // メール（ISO-2022-JP の件名 + quoted-printable の本文）
+            var raw = "From: =?ISO-2022-JP?B?GyRCMlZJRBsoQg==?= <shop@example.com>\r\n" +
+                      "Subject: =?UTF-8?B?44GU5rOo5paH44Gu56K66KqN?=\r\n" +
+                      "Date: Sat, 12 Apr 2025 10:00:00 +0900\r\n" +
+                      "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
+                      QP("ご注文ありがとうございます。\n[商品] クレマチス 'エトワール・バイオレット' 3号ポット 1,650円\n[商品] 園芸用土 14L 980円\n送料 800円\n合計 3,430円\n");
+            var m = Mime.Parse(Encoding.ASCII.GetBytes(raw));
+            Eq("メールの件名", "ご注文の確認", m.Subject);
+            Eq("メールの差出人", "花苗", m.FromName);
+            var cands = Extract.FromMail(m, genres);
+            Eq("メールの候補数", 1, cands.Count);
+            Eq("メールの候補 名前", "クレマチス", cands.FirstOrDefault()?.Name);
+            Eq("メールの候補 品種", "エトワール・バイオレット", cands.FirstOrDefault()?.Cultivar);
+            Eq("メールの候補 価格", "1,650円", cands.FirstOrDefault()?.Price);
+            Eq("メールの候補 日付", "2025-04-12", cands.FirstOrDefault()?.Date);
+
+            // HTML の本文
+            var html = "Content-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+                       Convert.ToBase64String(Encoding.UTF8.GetBytes("<table><tr><td>商品名</td><td>ユーカリ グニー 5号鉢</td></tr><tr><td>合計</td><td>3,000円</td></tr></table>")) + "\r\n--b1--\r\n";
+            var hc = Extract.FromMail(Mime.Parse(Encoding.ASCII.GetBytes(html)), genres);
+            Eq("HTML メールの候補", "ユーカリ グニー", hc.Count > 0 ? (hc[0].Name + " " + hc[0].Cultivar).Trim() : "");
+
+            // リスト
+            var list = Extract.FromList("オリーブ ネバディロブランコ\nアジサイ, 樹木\nダリア\t球根\t黒蝶\n", genres, null);
+            Eq("リストの件数", 3, list.Count);
+            Eq("リスト ジャンル指定", "樹木", list[1].Genre);
+            Eq("リスト 品種の列", "黒蝶", list[2].Cultivar);
+
+            // ブックマーク（HTML 書き出し）
+            var bmHtml = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n<DT><H3>ガーデン</H3>\n<DL><p>\n<DT><A HREF=\"https://item.rakuten.co.jp/x/1\" ADD_DATE=\"1700000000\">【楽天市場】ジューンベリー 苗木 樹高1.2m：グリーンショップ</A>\n</DL><p>\n<DT><A HREF=\"https://example.com\">ニュース</A>\n</DL><p>";
+            var tmp = System.IO.Path.GetTempFileName();
+            System.IO.File.WriteAllText(tmp, bmHtml);
+            var root = Bookmarks.Load(tmp);
+            Eq("ブックマーク 全件", 2, root.TotalCount);
+            var bm = root.All().First(b => b.Title.Contains("ジューンベリー"));
+            var bc = Extract.FromBookmark(bm, genres);
+            Eq("ブックマーク 名前", "ジューンベリー", bc.Name);
+            Eq("ブックマーク お店", "楽天市場", bc.Shop);
+            Eq("ブックマーク ジャンル", "樹木", bc.Genre);
+
+            Eq("OCR の空白を詰める", "クリスマスローズ 3.5号", Extract.JoinCjk("ク リ ス マ ス ロ ー ズ 3.5号"));
+            Eq("タグの行選び", "クリスマスローズニゲル", Extract.TagLines("価格 498円\nクリスマスローズ ニゲル\n日当たり: 半日陰\nJAN 4900000000000")[0]);
+
+            Console.WriteLine(failed == 0 ? "すべて OK" : failed + " 件 NG");
+            return failed == 0 ? 0 : 1;
+        }
+
+        static string QP(string s)
+        {
+            var sb = new StringBuilder();
+            foreach (var b in Encoding.UTF8.GetBytes(s.Replace("\n", "\r\n")))
+                sb.Append(b >= 33 && b <= 126 && b != '=' || b == '\r' || b == '\n' || b == ' ' ? ((char)b).ToString() : "=" + b.ToString("X2"));
+            return sb.ToString();
+        }
+    }
+}

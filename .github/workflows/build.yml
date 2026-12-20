@@ -1,0 +1,47 @@
+name: ガーデニング図鑑をビルド
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # .NET Framework 4.8 向けでも Linux でビルドできる（Windows より実行時間の消費が少ない）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: ビルド
+        run: dotnet build GardenZukan.csproj -c Release
+
+      - name: 配布ファイルをまとめる
+        run: |
+          mkdir dist
+          cp bin/Release/net48/GardenZukan.exe dist/
+          cp README.md dist/README.md
+
+      - name: Actions の成果物として保存
+        uses: actions/upload-artifact@v7
+        with:
+          name: GardenZukan
+          path: dist/
+          retention-days: 30
+
+      - name: タグのときはリリースを作る
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && zip -q ../GardenZukan-${{ github.ref_name }}.zip GardenZukan.exe README.md && cd ..
+          gh release create "${{ github.ref_name }}" dist/GardenZukan.exe "GardenZukan-${{ github.ref_name }}.zip" \
+            --title "${{ github.ref_name }}" --generate-notes

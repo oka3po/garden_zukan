@@ -1,0 +1,5 @@
+bin/
+obj/
+*.exe
+data/plants.json
+tools/icon_preview.png
