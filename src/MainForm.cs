@@ -98,7 +98,7 @@ namespace GardenZukan
             var btnSettings = Ui.ToolButton("設定", "settings");
             var btnMore = Ui.ToolButton("", "more");
             tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・リストでまとめて追加");
-            tips.SetToolTip(btnImport, "メールの購入履歴・ブラウザのブックマーク・商品タグの写真から取り込みます");
+            tips.SetToolTip(btnImport, "リスト（Claude が Gmail の購入履歴から作ったリストなど）・ブラウザのブックマーク・商品タグの写真から取り込みます");
             tips.SetToolTip(btnPhoto, "撮った写真を植物のギャラリーに入れます（選んでいる植物に追加・まとめて振り分け）");
             tips.SetToolTip(btnSettings, "地域の最低気温・ジャンルなどの設定");
             tips.SetToolTip(btnMore, "書き出し・データのフォルダなど");
@@ -109,7 +109,7 @@ namespace GardenZukan
             addMenu.Items.Add("リストでまとめて追加…", null, (s, e) => AddList());
             btnAdd.Click += (s, e) => addMenu.Show(btnAdd, 0, btnAdd.Height);
             var importMenu = new ContextMenuStrip();
-            importMenu.Items.Add("メールの購入履歴から…", Theme.GlyphImage("mail", 16, Theme.P.Sub), (s, e) => ImportMail());
+            importMenu.Items.Add("リストから（Claude が作ったリストなど）…", Theme.GlyphImage("list", 16, Theme.P.Sub), (s, e) => AddList());
             importMenu.Items.Add("ブラウザのブックマークから…", Theme.GlyphImage("bookmark", 16, Theme.P.Sub), (s, e) => ImportBookmarks());
             importMenu.Items.Add("商品タグの写真から…", Theme.GlyphImage("camera", 16, Theme.P.Sub), (s, e) => ImportTags(null, null));
             btnImport.Click += (s, e) => importMenu.Show(btnImport, 0, btnImport.Height);
@@ -574,6 +574,8 @@ namespace GardenZukan
                 if (found.Count == 0) MessageBox.Show(this, "メールから植物らしい商品が見つかりませんでした", Text);
                 else ReviewAndAdd(found, "メールから取り込む");
             }
+            var listFile = others.FirstOrDefault(f => new[] { ".txt", ".tsv", ".csv" }.Contains(Path.GetExtension(f).ToLowerInvariant()));
+            if (listFile != null) AddList(listFile);
             var html = others.FirstOrDefault(f => Path.GetFileName(f) == "Bookmarks" || f.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".htm", StringComparison.OrdinalIgnoreCase));
             if (html != null) ImportBookmarks(html);
         }
@@ -652,16 +654,10 @@ namespace GardenZukan
 
         // ------------------------------------------------------------ 取り込み
 
-        void AddList()
+        void AddList(string file = null)
         {
-            using (var f = new ListAddForm(settings))
+            using (var f = new ListAddForm(settings, file))
                 if (f.ShowDialog(this) == DialogResult.OK) ReviewAndAdd(f.Candidates, "リストでまとめて追加");
-        }
-
-        void ImportMail()
-        {
-            using (var f = new MailImportForm(settings))
-                if (f.ShowDialog(this) == DialogResult.OK) ReviewAndAdd(f.Candidates, "メールから取り込む");
         }
 
         void ImportBookmarks(string file = null)
@@ -705,7 +701,7 @@ namespace GardenZukan
             return new Plant
             {
                 Name = c.Name, Cultivar = c.Cultivar, Genre = c.Genre, Source = c.Source, SourceDetail = c.SourceDetail,
-                Shop = c.Shop, Url = c.Url, PurchasedOn = c.Source == "メール" || c.Source == "商品タグ" ? c.Date : "", Price = c.Price,
+                Shop = c.Shop, Url = c.Url, PurchasedOn = c.Source == "ブックマーク" ? "" : c.Date, Price = c.Price, Note = c.Note, Location = c.Location,
             };
         }
 

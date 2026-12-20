@@ -118,205 +118,6 @@ namespace GardenZukan
         }
     }
 
-    /// <summary>メールの購入履歴から取り込む（メールサーバー / .eml ファイル / 貼り付けた文章）</summary>
-    public class MailImportForm : Form
-    {
-        readonly Settings settings;
-        readonly TextBox txtHost, txtUser, txtPass, txtWords, txtPaste;
-        readonly NumericUpDown numYears, numPort;
-        readonly Label lblStatus;
-        readonly ThinBar bar;
-        readonly Button btnSearch;
-        readonly DropHint drop;
-        CancellationTokenSource cts;
-        public List<Candidate> Candidates;
-
-        public MailImportForm(Settings settings)
-        {
-            this.settings = settings;
-            Ui.Setup(this, "メールの購入履歴から取り込む", new Size(760, 640));
-            var tabs = new FlatTabs { Dock = DockStyle.Fill };
-
-            // メールサーバー
-            var server = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16, 14, 16, 8) };
-            server.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-            server.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            void Row(string label, Control c)
-            {
-                server.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.P.Sub, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) });
-                c.Dock = DockStyle.Fill; c.Margin = new Padding(3, 4, 3, 4);
-                server.Controls.Add(c);
-            }
-            var intro = Ui.Note("メールボックスから、植物を買ったときのメール（注文確認・発送のお知らせ）を探して、商品名を拾います。\n" +
-                "Gmail の場合は、Google アカウントで 2 段階認証を有効にして「アプリ パスワード」を作り、それをパスワード欄に入れてください（通常のパスワードでは入れません）。\n" +
-                "パスワードはこの PC の Windows の機能で暗号化して保存します。メールの中身はこの PC の外には送りません。");
-            intro.MaximumSize = new Size(690, 0);
-            server.Controls.Add(intro);
-            server.SetColumnSpan(intro, 2);
-            txtHost = new TextBox { Text = settings.ImapHost };
-            numPort = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = settings.ImapPort };
-            txtUser = new TextBox { Text = settings.ImapUser };
-            Ui.SetCue(txtUser, "例: name@gmail.com");
-            txtPass = new TextBox { Text = settings.ImapPassword, UseSystemPasswordChar = true };
-            numYears = new NumericUpDown { Minimum = 1, Maximum = 20, Value = Math.Max(1, Math.Min(20, settings.MailYears)) };
-            txtWords = new TextBox { Text = settings.MailWords };
-            Row("IMAP サーバー", txtHost);
-            Row("ポート（SSL）", numPort);
-            Row("メールアドレス", txtUser);
-            Row("アプリ パスワード", txtPass);
-            Row("さかのぼる年数", numYears);
-            Row("探す言葉", txtWords);
-            server.Controls.Add(new Label());
-            server.Controls.Add(Ui.Note("「,」で区切ります。Gmail ではこの言葉と「注文・購入・発送」を含むメールを探します。ほかのメールでは期間内のメールを順に調べます。"));
-            btnSearch = Ui.Button("メールを探す", true);
-            btnSearch.Margin = new Padding(3, 10, 3, 3);
-            btnSearch.Click += (s, e) => SearchServer();
-            server.Controls.Add(new Label());
-            server.Controls.Add(btnSearch);
-            var pageServer = new FlatPage("メールサーバー（Gmail など）");
-            pageServer.Controls.Add(server);
-
-            // ファイル・貼り付け
-            var files = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(16, 14, 16, 8) };
-            files.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
-            files.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            files.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            files.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            files.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            drop = new DropHint("ここにメールのファイル（.eml / .txt / .html）をドロップ　または　クリックして選ぶ") { Dock = DockStyle.Fill, Cursor = Cursors.Hand };
-            drop.Click += (s, e) =>
-            {
-                using (var d = new OpenFileDialog { Multiselect = true, Filter = "メール|*.eml;*.txt;*.html;*.htm;*.msg|すべてのファイル|*.*" })
-                    if (d.ShowDialog(this) == DialogResult.OK) FromFiles(d.FileNames);
-            };
-            var tip = Ui.Note("Gmail では、メールを開いて「︙」→「メールをダウンロード」で .eml を保存できます。Outlook はメールをデスクトップにドラッグすると保存できます。");
-            tip.MaximumSize = new Size(690, 0);
-            files.Controls.Add(drop, 0, 0);
-            files.Controls.Add(tip, 0, 1);
-            files.Controls.Add(Ui.Heading("または、メールの本文を貼り付け"), 0, 2);
-            txtPaste = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
-            files.Controls.Add(txtPaste, 0, 3);
-            var btnPaste = Ui.Button("この文章から探す", true);
-            btnPaste.Margin = new Padding(0, 8, 0, 0);
-            btnPaste.Click += (s, e) =>
-            {
-                if (txtPaste.Text.Trim() == "") return;
-                Finish(Extract.FromMail(new MailMessage { Subject = "貼り付けた文章", Body = txtPaste.Text, Date = DateTime.Today }, settings.Genres));
-            };
-            files.Controls.Add(btnPaste, 0, 4);
-            var pageFiles = new FlatPage("メールのファイル・文章");
-            pageFiles.Controls.Add(files);
-
-            tabs.TabPages.Add(pageServer);
-            tabs.TabPages.Add(pageFiles);
-            var status = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 2, Padding = new Padding(14, 6, 14, 12) };
-            status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            status.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            lblStatus = new Label { AutoSize = true, ForeColor = Theme.P.Sub, Anchor = AnchorStyles.Left };
-            bar = new ThinBar { Size = new Size(200, 6), Visible = false, Anchor = AnchorStyles.Right };
-            status.Controls.Add(lblStatus, 0, 0);
-            status.Controls.Add(bar, 1, 0);
-            Controls.Add(tabs);
-            Controls.Add(status);
-
-            AllowDrop = true;
-            DragEnter += (s, e) => { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; drop.Active = true; drop.Invalidate(); };
-            DragLeave += (s, e) => { drop.Active = false; drop.Invalidate(); };
-            DragDrop += (s, e) => { drop.Active = false; if (e.Data.GetData(DataFormats.FileDrop) is string[] f) { tabs.SelectedTab = pageFiles; FromFiles(f); } };
-            FormClosing += (s, e) => cts?.Cancel();
-        }
-
-        void FromFiles(string[] paths)
-        {
-            var all = new List<Candidate>();
-            var read = 0;
-            foreach (var p in paths)
-            {
-                try { all.AddRange(Extract.FromMail(Mime.ReadFile(p), settings.Genres)); read++; }
-                catch (Exception ex) { lblStatus.Text = Path.GetFileName(p) + " を読めませんでした: " + ex.Message; }
-            }
-            lblStatus.Text = read + " 通のメールを読みました";
-            Finish(Extract.Dedupe(all));
-        }
-
-        void SearchServer()
-        {
-            if (cts != null) { cts.Cancel(); return; }
-            settings.ImapHost = txtHost.Text.Trim();
-            settings.ImapPort = (int)numPort.Value;
-            settings.ImapUser = txtUser.Text.Trim();
-            settings.ImapPassword = txtPass.Text;
-            settings.MailYears = (int)numYears.Value;
-            settings.MailWords = txtWords.Text.Trim();
-            settings.Save();
-            if (settings.ImapUser == "" || settings.ImapPassword == "") { lblStatus.Text = "メールアドレスとパスワードを入れてください"; return; }
-            cts = new CancellationTokenSource();
-            var token = cts.Token;
-            btnSearch.Text = "止める";
-            bar.Visible = true; bar.Value = 0;
-            var words = settings.MailWords.Split(',', '、').Select(w => w.Trim()).Where(w => w != "").ToList();
-            void Status(string s, int done = -1, int total = 0) => BeginInvoke((Action)(() =>
-            {
-                lblStatus.Text = s;
-                if (total > 0) { bar.Maximum = total; bar.Value = done; }
-            }));
-            Task.Run(() =>
-            {
-                var all = new List<Candidate>();
-                using (var imap = new Imap())
-                {
-                    Status("メールサーバーに接続しています…");
-                    imap.Connect(settings.ImapHost, settings.ImapPort, settings.ImapUser, settings.ImapPassword);
-                    Status("メールを探しています…");
-                    var ids = imap.Search(settings.MailYears, words);
-                    var normWords = words.Select(Catalog.Normalize).ToList();
-                    var buyWords = new[] { "注文", "購入", "発送", "出荷", "お買い上げ", "order", "受付" }.Select(Catalog.Normalize).ToList();
-                    var checkedCount = 0;
-                    var limit = imap.IsGmail ? 500 : 3000;
-                    foreach (var id in ids.Take(limit))
-                    {
-                        if (token.IsCancellationRequested) break;
-                        checkedCount++;
-                        Status("メールを調べています… " + checkedCount + " / " + Math.Min(limit, ids.Count) + " 通（候補 " + all.Count + " 件）", checkedCount, Math.Min(limit, ids.Count));
-                        MailMessage m;
-                        if (!imap.IsGmail)
-                        {
-                            // 件名で絞ってから本文を読む
-                            var h = imap.FetchHeader(id);
-                            var subj = Catalog.Normalize(h?.Subject + " " + h?.From);
-                            if (!buyWords.Any(subj.Contains)) continue;
-                        }
-                        m = imap.Fetch(id);
-                        if (m == null) continue;
-                        var found = Extract.FromMail(m, settings.Genres);
-                        if (!imap.IsGmail && found.Count == 0) continue;
-                        all.AddRange(found);
-                    }
-                }
-                return Extract.Dedupe(all);
-            }, token).ContinueWith(t =>
-            {
-                cts = null;
-                btnSearch.Text = "メールを探す";
-                bar.Visible = false;
-                if (t.IsFaulted) { lblStatus.Text = "うまくいきませんでした: " + t.Exception.GetBaseException().Message; return; }
-                if (t.IsCanceled) { lblStatus.Text = "止めました"; return; }
-                Finish(t.Result);
-            }, TaskScheduler.FromCurrentSynchronizationContext());
-        }
-
-        void Finish(List<Candidate> found)
-        {
-            if (found.Count == 0)
-            {
-                MessageBox.Show(this, "植物らしい商品が見つかりませんでした。\n探す言葉や期間を変えるか、メールの本文を貼り付けてお試しください。", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            Candidates = found;
-            DialogResult = DialogResult.OK;
-        }
-    }
-
     /// <summary>ブラウザのブックマークから取り込む</summary>
     public class BookmarkForm : Form
     {
@@ -443,29 +244,40 @@ namespace GardenZukan
         }
     }
 
-    /// <summary>改行区切りのリストでまとめて追加する</summary>
+    /// <summary>リストでまとめて追加する（貼り付け・ファイル。Claude が Gmail の購入履歴から作ったリストもここで取り込む）</summary>
     public class ListAddForm : Form
     {
         readonly TextBox txt;
         readonly ComboBox cmbGenre;
         public List<Candidate> Candidates;
 
-        public ListAddForm(Settings settings)
+        public const string Header = "植物名\t品種名\tジャンル\t購入日\tお店\t価格\tURL\tメモ\t取り込み元";
+
+        public ListAddForm(Settings settings, string file = null)
         {
-            Ui.Setup(this, "リストでまとめて追加", new Size(600, 580));
+            Ui.Setup(this, "リストから取り込む", new Size(680, 640));
             var p = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(16, 12, 16, 4) };
             p.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             p.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             p.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var note = Ui.Note("1 行に 1 つずつ書いてください。商品名をそのまま貼り付けても、植物名と品種名に分けます。\n「名前, ジャンル」や、表計算ソフトからコピーした「名前<タブ>ジャンル<タブ>品種」の形でも入れられます。");
-            note.MaximumSize = new Size(550, 0);
+            var note = Ui.Note("リストを貼り付けるか、ファイル（.txt / .tsv / .csv）を開く・ドロップしてください。\n" +
+                "・1 行に 1 つの商品名や植物名（植物名と品種名に分け、品種名は「大苗」「3号」「強香」などを消して品種名だけにします）\n" +
+                "・1 行目が見出しの表（タブかカンマ区切り）: " + Header.Replace("\t", "・") + "\n" +
+                "  Claude に「Gmail の購入履歴から植物のリストをこの形で作って」と頼むと、そのまま取り込めます。");
+            note.MaximumSize = new Size(630, 0);
             p.Controls.Add(note);
-            txt = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true, Font = Ui.F(10.5f) };
-            txt.Text = "";
+            txt = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Both, WordWrap = false, AcceptsReturn = true, AcceptsTab = true, Font = Ui.F(10f) };
             p.Controls.Add(txt);
             var row = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
-            row.Controls.Add(new Label { Text = "ジャンル", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(3, 7, 6, 3) });
-            cmbGenre = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+            var open = new Button { Text = "ファイルを開く…", AutoSize = true, Margin = new Padding(0, 0, 16, 0) };
+            open.Click += (s, e) =>
+            {
+                using (var d = new OpenFileDialog { Filter = "リスト|*.txt;*.tsv;*.csv|すべてのファイル|*.*" })
+                    if (d.ShowDialog(this) == DialogResult.OK) LoadFile(d.FileName);
+            };
+            row.Controls.Add(open);
+            row.Controls.Add(new Label { Text = "ジャンルが書いていないとき", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(3, 7, 6, 3) });
+            cmbGenre = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
             cmbGenre.Items.Add("自動で判定する");
             cmbGenre.Items.AddRange(settings.Genres.Cast<object>().ToArray());
             cmbGenre.SelectedIndex = 0;
@@ -484,7 +296,17 @@ namespace GardenZukan
             };
             Controls.Add(p);
             Controls.Add(Ui.ButtonRow(cancel, ok));
+            AllowDrop = true;
+            DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            DragDrop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] f && f.Length > 0) LoadFile(f[0]); };
+            if (file != null) LoadFile(file);
             Shown += (s, e) => txt.Focus();
+        }
+
+        void LoadFile(string path)
+        {
+            try { txt.Text = Mime.Decode(File.ReadAllBytes(path), "").TrimStart('\uFEFF').Replace("\r\n", "\n").Replace("\n", "\r\n"); }
+            catch (Exception ex) { MessageBox.Show(this, "読めませんでした: " + ex.Message, Text); }
         }
     }
 }

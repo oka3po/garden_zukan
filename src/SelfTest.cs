@@ -48,6 +48,43 @@ namespace GardenZukan
             Eq("先頭が図鑑の植物名", "アジサイ/アナベル", n4 + "/" + c4);
             Eq("ショップ名を外す", true, n3.StartsWith("グレビレア"));
 
+            // 品種名だけにする
+            Eq("品種: 英名・苗・香り", "ピエール・ドゥ・ロンサール", Extract.CleanCultivar("'ピエール・ドゥ・ロンサール'(Pierre de Ronsard) 大苗 つるバラ 強香", "つるバラ"));
+            Eq("品種: 植物名と号数", "プリンセスダイアナ", Extract.CleanCultivar("クレマチス プリンセスダイアナ 3.5号ポット", "クレマチス"));
+            Eq("品種: 飾りと系統", "ボスコベル", Extract.CleanCultivar("【送料無料】イングリッシュローズ ボスコベル 四季咲き 6号鉢 2025年春苗"));
+            Eq("品種: 樹高", "ムーンライト", Extract.CleanCultivar("ムーンライト 樹高50cm前後"));
+            Eq("品種: 何も残らない", "", Extract.CleanCultivar("大苗 6号鉢"));
+            Eq("品種: そのまま", "ジャクリーヌ・デュ・プレ", Extract.CleanCultivar("ジャクリーヌ・デュ・プレ"));
+            var (n5, c5) = Extract.SplitName("バラ 苗 ジュビレ・デュ・プリンス・ドゥ・モナコ 四季咲き 大輪 新苗 4号");
+            Eq("商品名から品種", "バラ/ジュビレ・デュ・プリンス・ドゥ・モナコ", n5 + "/" + c5);
+
+            // 見出し付きのリスト（Claude が作るリスト）
+            var tsv = "植物名\t品種名\tジャンル\t購入日\tお店\t価格\tURL\tメモ\t取り込み元\n" +
+                      "クレマチス\t'エトワール・バイオレット' 3号ポット\t\t2025/4/12\t花ひろば\t1,650円\t\t\tメール\n" +
+                      "ユーカリ 苗\tグニー 5号鉢\tオージープランツ\t2024年11月3日\tグリーンショップ\t2,200円\thttps://example.com/g\t玄関の横\tメール\n";
+            var hl = Extract.FromList(tsv, genres, null);
+            Eq("表の件数", 2, hl.Count);
+            Eq("表 1 品種", "エトワール・バイオレット", hl[0].Cultivar);
+            Eq("表 1 ジャンル（自動）", "クレマチス", hl[0].Genre);
+            Eq("表 1 日付", "2025-04-12", hl[0].Date);
+            Eq("表 1 取り込み元", "メール", hl[0].Source);
+            Eq("表 2 名前", "ユーカリ", hl[1].Name);
+            Eq("表 2 品種", "グニー", hl[1].Cultivar);
+            Eq("表 2 日付", "2024-11-03", hl[1].Date);
+            Eq("表 2 メモ", "玄関の横", hl[1].Note);
+            var csv = Extract.FromList("植物名,品種名,お店\nアジサイ,アナベル 5号,楽天\n", genres, null);
+            Eq("CSV の表", "アジサイ/アナベル/楽天", csv[0].Name + "/" + csv[0].Cultivar + "/" + csv[0].Shop);
+
+            // 写真の撮影年月・調べるサイト
+            Eq("写真の撮影日", "2025-06-03", Store.PhotoDate("abc/20250603_101500.jpg").ToString("yyyy-MM-dd"));
+            Eq("写真の撮影日（連番）", "2024-11", Store.PhotoDate("abc/20241130_235959_2.png").ToString("yyyy-MM"));
+            Eq("年月の見出し", "2025年6月", DetailView.MonthTitle(new DateTime(2025, 6, 3)));
+            var rp = new Plant { Name = "バラ", Cultivar = "ムーンライト" };
+            Eq("サイトの URL", "https://example.com/s?k=%E3%83%90%E3%83%A9%20%E3%83%A0%E3%83%BC%E3%83%B3%E3%83%A9%E3%82%A4%E3%83%88",
+                new RefSite("例", "https://example.com/s?k={q}").For(rp));
+            Eq("サイトの URL（品種名）", "https://example.com/%E3%83%A0%E3%83%BC%E3%83%B3%E3%83%A9%E3%82%A4%E3%83%88", new RefSite("例", "example.com/{cultivar}").For(rp));
+            Eq("最初のサイトにおぎはら植物園", true, RefSite.Defaults().Any(x => x.Name == "おぎはら植物園"));
+
             Eq("月: 5,6,10,11", "5〜6月、10〜11月", Catalog.Months(new[] { 5, 6, 10, 11 }));
             Eq("月: 年をまたぐ", "11〜3月", Catalog.Months(new[] { 11, 12, 1, 2, 3 }));
             Eq("月: 1つ", "4月", Catalog.Months(new[] { 4 }));

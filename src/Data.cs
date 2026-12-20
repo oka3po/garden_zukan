@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace GardenZukan
@@ -132,16 +131,47 @@ namespace GardenZukan
         public static string PhotoPath(string rel) => Path.Combine(PhotoDir, rel);
 
         /// <summary>写真をアプリの写真フォルダにコピーして、相対パスを返す</summary>
-        public static string ImportPhoto(Plant p, string sourceFile)
+        public static string ImportPhoto(Plant p, string sourceFile, DateTime? when = null)
         {
             var dir = Path.Combine(PhotoDir, p.Id);
             Directory.CreateDirectory(dir);
             var ext = Path.GetExtension(sourceFile).ToLowerInvariant();
             if (ext == "" || ext.Length > 5) ext = ".jpg";
-            var name = DateTime.Now.ToString("yyyyMMdd_HHmmss") + ext;
-            for (var i = 2; File.Exists(Path.Combine(dir, name)); i++) name = DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + i + ext;
+            // ファイル名は撮影日時（年月ごとに分けるときに使う）
+            var taken = when ?? Images.TakenAt(sourceFile);
+            if (taken == DateTime.MinValue) taken = DateTime.Now;
+            var name = UniqueName(dir, taken.ToString("yyyyMMdd_HHmmss"), ext);
             File.Copy(sourceFile, Path.Combine(dir, name));
             return p.Id + "/" + name;
+        }
+
+        static string UniqueName(string dir, string stem, string ext)
+        {
+            var name = stem + ext;
+            for (var i = 2; File.Exists(Path.Combine(dir, name)); i++) name = stem + "_" + i + ext;
+            return name;
+        }
+
+        /// <summary>写真の撮影日時（ファイル名の日時。読めなければファイルの更新日時）</summary>
+        public static DateTime PhotoDate(string rel)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(Path.GetFileName(rel ?? ""), @"^(\d{8})_(\d{6})");
+            if (m.Success && DateTime.TryParseExact(m.Groups[1].Value + m.Groups[2].Value, "yyyyMMddHHmmss",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)) return d;
+            try { var f = PhotoPath(rel); return File.Exists(f) ? File.GetLastWriteTime(f) : DateTime.MinValue; } catch { return DateTime.MinValue; }
+        }
+
+        /// <summary>写真の撮影年月を付け替える（ファイル名を変える）。新しい相対パスを返す</summary>
+        public static string SetPhotoMonth(string rel, int year, int month)
+        {
+            var old = PhotoDate(rel);
+            var day = old == DateTime.MinValue ? 1 : Math.Min(old.Day, DateTime.DaysInMonth(year, month));
+            var t = new DateTime(year, month, day, old == DateTime.MinValue ? 12 : old.Hour, old == DateTime.MinValue ? 0 : old.Minute, old == DateTime.MinValue ? 0 : old.Second);
+            var src = PhotoPath(rel);
+            var dir = Path.GetDirectoryName(src);
+            var name = UniqueName(dir, t.ToString("yyyyMMdd_HHmmss"), Path.GetExtension(src));
+            File.Move(src, Path.Combine(dir, name));
+            return rel.Substring(0, rel.LastIndexOf('/') + 1) + name;
         }
 
         /// <summary>貼り付けた画像などを保存して、相対パスを返す</summary>
@@ -149,7 +179,7 @@ namespace GardenZukan
         {
             var tmp = Path.Combine(Path.GetTempPath(), "garden_" + Guid.NewGuid().ToString("N") + ".png");
             img.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
-            try { return ImportPhoto(p, tmp); } finally { try { File.Delete(tmp); } catch { } }
+            try { return ImportPhoto(p, tmp, DateTime.Now); } finally { try { File.Delete(tmp); } catch { } }
         }
 
         public static void DeletePhoto(string rel)
@@ -173,11 +203,8 @@ namespace GardenZukan
         public List<string> Genres = new List<string>(DefaultGenres);
         public int X = -1, Y, W = 1360, H = 820, Split1 = 280, Split2 = 430;
         public bool Maximized;
-        // メール（IMAP）
-        public string ImapHost = "imap.gmail.com", ImapUser = "", ImapPassword = "";   // パスワードは Windows の暗号化で保存
-        public int ImapPort = 993;
-        public int MailYears = 3;
-        public string MailWords = "苗,球根,種子,鉢植え,植物,園芸,ガーデン,ナーセリー,花苗,バラ,クレマチス";
+        public bool GalleryByMonth = true;  // ギャラリーの写真を撮影年月ごとに分ける
+        public List<RefSite> Sites = RefSite.Defaults();
 
         public static readonly string[] DefaultGenres =
             { "樹木", "果樹", "バラ", "クレマチス", "オージープランツ", "宿根草", "一年草", "球根", "多肉・サボテン", "観葉植物", "ハーブ・野菜", "グラス・シダ", "つる植物", "その他" };
@@ -201,10 +228,11 @@ namespace GardenZukan
                 s.X = I("x", -1); s.Y = I("y", 0); s.W = I("w", s.W); s.H = I("h", s.H);
                 s.Split1 = I("split1", s.Split1); s.Split2 = I("split2", s.Split2);
                 s.Maximized = d.TryGetValue("maximized", out var m) && m is bool mb && mb;
-                s.ImapHost = S("imapHost", s.ImapHost); s.ImapUser = S("imapUser", ""); s.ImapPort = I("imapPort", 993);
-                s.ImapPassword = Unprotect(S("imapPassword", ""));
-                s.MailYears = I("mailYears", s.MailYears);
-                s.MailWords = S("mailWords", s.MailWords);
+                if (d.TryGetValue("galleryByMonth", out var gm) && gm is bool gmb) s.GalleryByMonth = gmb;
+                if (d.TryGetValue("sites", out var st) && st is List<object> sl)
+                    s.Sites = sl.OfType<Dictionary<string, object>>()
+                        .Select(x => new RefSite(x.TryGetValue("name", out var n) ? Convert.ToString(n) : "", x.TryGetValue("url", out var u) ? Convert.ToString(u) : ""))
+                        .Where(x => x.Name != "" && x.Url != "").ToList();
             }
             catch { }
             return s;
@@ -221,26 +249,46 @@ namespace GardenZukan
                     ["genres"] = Genres.Cast<object>().ToList(),
                     ["x"] = (double)X, ["y"] = (double)Y, ["w"] = (double)W, ["h"] = (double)H,
                     ["split1"] = (double)Split1, ["split2"] = (double)Split2, ["maximized"] = Maximized,
-                    ["imapHost"] = ImapHost, ["imapUser"] = ImapUser, ["imapPort"] = (double)ImapPort, ["imapPassword"] = Protect(ImapPassword),
-                    ["mailYears"] = (double)MailYears, ["mailWords"] = MailWords,
+                    ["galleryByMonth"] = GalleryByMonth,
+                    ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
                 };
                 File.WriteAllText(FilePath, Json.Serialize(d), new UTF8Encoding(false));
             }
             catch { }
         }
+    }
 
-        static string Protect(string s)
+    /// <summary>詳細画面から調べに行くサイト。URL の {q} などを植物の名前に置き換える</summary>
+    public class RefSite
+    {
+        public string Name, Url;
+        public RefSite(string name, string url) { Name = name.Trim(); Url = url.Trim(); }
+
+        public static List<RefSite> Defaults() => new List<RefSite>
         {
-            if (string.IsNullOrEmpty(s)) return "";
-            try { return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser)); }
-            catch { return ""; }   // 暗号化できない環境では保存しない
+            new RefSite("Wikipedia", "https://ja.wikipedia.org/wiki/{wiki}"),
+            new RefSite("おぎはら植物園", OgiharaUrl),
+            new RefSite("Google 画像", "https://www.google.com/search?tbm=isch&q={q}"),
+        };
+
+        public const string OgiharaUrl = "https://www.google.com/search?q={q}+%E3%81%8A%E3%81%8E%E3%81%AF%E3%82%89%E6%A4%8D%E7%89%A9%E5%9C%92";
+
+        public const string Help = "{q} = 植物名と品種名、{name} = 植物名、{cultivar} = 品種名（なければ植物名）、{wiki} = 図鑑の Wikipedia の項目名";
+
+        /// <summary>植物に合わせた URL を作る</summary>
+        public string For(Plant p)
+        {
+            string E(string x) => Uri.EscapeDataString(x ?? "");
+            var name = p.Name ?? "";
+            var cultivar = string.IsNullOrEmpty(p.Cultivar) ? name : p.Cultivar;
+            var q = string.IsNullOrEmpty(p.Cultivar) ? name : name + " " + p.Cultivar;
+            var wiki = p.Entry?.Wiki;
+            if (string.IsNullOrEmpty(wiki)) wiki = name;
+            var u = Url.Replace("{q}", E(q)).Replace("{name}", E(name)).Replace("{cultivar}", E(cultivar)).Replace("{wiki}", E(wiki));
+            if (!u.Contains("://")) u = "https://" + u;
+            return u;
         }
 
-        static string Unprotect(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)); }
-            catch { return ""; }
-        }
+        public override string ToString() => Name;
     }
 }

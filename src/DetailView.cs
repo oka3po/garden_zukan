@@ -25,7 +25,9 @@ namespace GardenZukan
         readonly MonthBar months;
         readonly Label lblMonths;
         readonly TableLayoutPanel care;
-        readonly Button btnEdit, btnUrl, btnWiki;
+        readonly Button btnEdit, btnUrl, btnDelete;
+        readonly FlowLayoutPanel siteButtons;
+        readonly Label lblSites;
         readonly List<Label> wrapLabels = new List<Label>();
         string wikiUrl;
         Image heroImage;
@@ -79,15 +81,15 @@ namespace GardenZukan
             btnEdit.Click += (s, e) => { if (plant != null) EditRequested?.Invoke(plant); };
             btnUrl = Ui.Button("購入ページ");
             btnUrl.Click += (s, e) => Ui.OpenUrl(plant?.Url);
-            btnWiki = Ui.Button("Wikipedia");
-            btnWiki.Click += (s, e) => Ui.OpenUrl(wikiUrl);
-            var btnDelete = Ui.Button("削除");
+            btnDelete = Ui.Button("削除");
             btnDelete.Click += (s, e) => { if (plant != null) DeleteRequested?.Invoke(plant); };
             buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 0) };
-            buttons.Controls.AddRange(new Control[] { btnEdit, btnUrl, btnWiki, btnDelete });
+            buttons.Controls.AddRange(new Control[] { btnEdit, btnUrl, btnDelete });
+            lblSites = Ui.Heading("調べる");
+            siteButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 4) };
 
             foreach (var c in new Control[] { picHero, lblHeroCredit, lblName, lblSub, chips, meterHeat, meterCold, lblMonths, months,
-                lblGallery, gallery, Ui.Heading("説明"), lblDesc, lblDescCredit, Ui.Heading("育て方"), care, Ui.Heading("わたしの記録"), lblRecord, buttons })
+                lblGallery, gallery, Ui.Heading("説明"), lblDesc, lblDescCredit, Ui.Heading("育て方"), care, lblSites, siteButtons, Ui.Heading("わたしの記録"), lblRecord, buttons })
                 body.Controls.Add(c);
             wrapLabels.AddRange(new[] { lblDesc, lblRecord, lblSub, lblName });
 
@@ -116,7 +118,8 @@ namespace GardenZukan
             foreach (Control c in care.Controls) if (c is Label l) l.MaximumSize = new Size(w - 6, 0);
             picHero.Height = Math.Max(160, Math.Min(360, (int)(w * 0.68)));
             picHero.Width = w;
-            foreach (Control c in new Control[] { chips, meterHeat, meterCold, months, gallery, care }) c.Width = w;
+            foreach (Control c in new Control[] { chips, meterHeat, meterCold, months, gallery, care, siteButtons }) c.Width = w;
+            foreach (Control c in gallery.Controls) if (c is Label) c.Width = w - 6;
         }
 
         public void ShowPlant(Plant p)
@@ -184,6 +187,7 @@ namespace GardenZukan
             lblRecord.Text = string.Join("\n", rec);
             btnUrl.Visible = !string.IsNullOrEmpty(p.Url);
 
+            BuildSites(p);
             BuildGallery();
             ShowHero();
             LoadWiki(p);
@@ -275,6 +279,25 @@ namespace GardenZukan
 
         // ------------------------------------------------------------ ギャラリー
 
+        void BuildSites(Plant p)
+        {
+            foreach (Control c in siteButtons.Controls.Cast<Control>().ToList()) { siteButtons.Controls.Remove(c); c.Dispose(); }
+            foreach (var site in settings.Sites)
+            {
+                var b = Ui.Button(site.Name);
+                b.Margin = new Padding(0, 0, 6, 6);
+                var url = site.For(p);
+                var isWiki = site.Url.Contains("wikipedia.org/wiki/{wiki}");
+                b.Click += (s, e) => Ui.OpenUrl(isWiki && wikiUrl != null ? wikiUrl : url);
+                tips.SetToolTip(b, "「" + p.DisplayName + "」を" + site.Name + "で調べる");
+                siteButtons.Controls.Add(b);
+            }
+            lblSites.Visible = siteButtons.Visible = settings.Sites.Count > 0;
+        }
+
+        /// <summary>写真の撮影年月の見出し（年月で分けるとき）</summary>
+        public static string MonthTitle(DateTime d) => d == DateTime.MinValue ? "撮影日不明" : d.ToString("yyyy年M月");
+
         void BuildGallery()
         {
             var p = plant;
@@ -282,29 +305,59 @@ namespace GardenZukan
             gallery.SuspendLayout();
             foreach (Control c in gallery.Controls.Cast<Control>().ToList()) { gallery.Controls.Remove(c); c.Dispose(); }
             lblGallery.Text = p.Photos.Count == 0 ? "写真" : "写真  " + p.Photos.Count + " 枚";
-            for (var i = 0; i < p.Photos.Count; i++)
+
+            PhotoTile Tile(int index, DateTime date)
             {
-                var rel = p.Photos[i];
-                var index = i;
-                var tile = new PhotoTile(84) { IsCover = i == 0, Caption = i == 0 ? "表紙" : "" };
+                var cap = settings.GalleryByMonth ? (date == DateTime.MinValue ? "" : date.ToString("M/d")) : (date == DateTime.MinValue ? "" : date.ToString("yyyy/MM/dd"));
+                var tile = new PhotoTile(84) { IsCover = index == 0, Caption = index == 0 ? ("表紙 " + cap).Trim() : cap };
                 tile.Click += (s, e) => OpenViewer(index);
                 tile.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) PhotoMenu(index).Show(tile, e.Location); };
-                tips.SetToolTip(tile, "クリックで大きく表示・右クリックで表紙にする／削除");
-                gallery.Controls.Add(tile);
-                var path = Store.PhotoPath(rel);
-                Task.Run(() => (Images.Thumb(path, 200), File.Exists(path) ? Images.TakenAt(path) : DateTime.MinValue)).ContinueWith(t =>
+                tips.SetToolTip(tile, "クリックで大きく表示・右クリックで表紙にする／撮影月を変える／削除");
+                var path = Store.PhotoPath(p.Photos[index]);
+                Task.Run(() => Images.Thumb(path, 200)).ContinueWith(t =>
                 {
-                    if (myGen != gen || tile.IsDisposed) { t.Result.Item1?.Dispose(); return; }
-                    tile.Image = t.Result.Item1;
-                    if (index != 0 && t.Result.Item2 != DateTime.MinValue) tile.Caption = t.Result.Item2.ToString("yyyy/MM/dd");
-                    else if (index == 0 && t.Result.Item2 != DateTime.MinValue) tile.Caption = "表紙 " + t.Result.Item2.ToString("yy/MM/dd");
+                    if (myGen != gen || tile.IsDisposed) { t.Result?.Dispose(); return; }
+                    tile.Image = t.Result;
                     tile.Invalidate();
                 }, TaskScheduler.FromCurrentSynchronizationContext());
+                return tile;
             }
+
+            var dates = p.Photos.Select(Store.PhotoDate).ToList();
             var add = new PhotoTile(84) { IsAdd = true, Caption = "追加" };
             add.Click += (s, e) => AddPhotosDialog();
             tips.SetToolTip(add, "写真を追加（ファイルを選ぶ・ドロップ・Ctrl+V で貼り付け）");
-            gallery.Controls.Add(add);
+
+            if (!settings.GalleryByMonth || p.Photos.Count == 0)
+            {
+                for (var i = 0; i < p.Photos.Count; i++) gallery.Controls.Add(Tile(i, dates[i]));
+                gallery.Controls.Add(add);
+            }
+            else
+            {
+                // 新しい月から順に、月の中は撮影日の順
+                var groups = Enumerable.Range(0, p.Photos.Count)
+                    .GroupBy(i => dates[i] == DateTime.MinValue ? DateTime.MinValue : new DateTime(dates[i].Year, dates[i].Month, 1))
+                    .OrderByDescending(g => g.Key);
+                var first = true;
+                foreach (var g in groups)
+                {
+                    var head = new Label
+                    {
+                        Text = MonthTitle(g.Key) + "  " + g.Count() + " 枚",
+                        AutoSize = false, Height = 26, Width = Math.Max(100, gallery.Width - 6),
+                        Font = Ui.F(9f, FontStyle.Bold), ForeColor = Theme.P.Sub, TextAlign = ContentAlignment.BottomLeft,
+                        Margin = new Padding(2, first ? 0 : 6, 3, 2),
+                    };
+                    first = false;
+                    gallery.Controls.Add(head);
+                    gallery.SetFlowBreak(head, true);
+                    Control last = null;
+                    foreach (var i in g.OrderBy(i => dates[i])) { last = Tile(i, dates[i]); gallery.Controls.Add(last); }
+                    if (last != null) gallery.SetFlowBreak(last, true);
+                }
+                gallery.Controls.Add(add);
+            }
             gallery.ResumeLayout(true);
         }
 
@@ -313,6 +366,10 @@ namespace GardenZukan
             var m = new ContextMenuStrip();
             m.Items.Add("大きく表示", null, (s, e) => OpenViewer(index));
             m.Items.Add("表紙にする", null, (s, e) => SetCover(index)).Enabled = index > 0;
+            m.Items.Add("撮影月を変える…", null, (s, e) => ChangeMonth(index));
+            var byMonth = new ToolStripMenuItem("年月ごとに分けて表示") { Checked = settings.GalleryByMonth };
+            byMonth.Click += (s, e) => { settings.GalleryByMonth = !settings.GalleryByMonth; settings.Save(); BuildGallery(); Relayout(); };
+            m.Items.Add(byMonth);
             m.Items.Add("ファイルの場所を開く", null, (s, e) =>
             {
                 try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + Store.PhotoPath(plant.Photos[index]) + "\""); } catch { }
@@ -321,6 +378,28 @@ namespace GardenZukan
             m.Items.Add("この写真を削除", null, (s, e) => DeletePhoto(index));
             Theme.Apply(m);
             return m;
+        }
+
+        void ChangeMonth(int index)
+        {
+            if (plant == null || index < 0 || index >= plant.Photos.Count) return;
+            var d = Store.PhotoDate(plant.Photos[index]);
+            using (var f = new Form())
+            {
+                Ui.Setup(f, "撮影月を変える", new Size(340, 170));
+                var pick = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy年 M月", ShowUpDown = true, Width = 160, Location = new Point(20, 24),
+                    Value = d == DateTime.MinValue || d.Year < 1900 ? DateTime.Today : d };
+                f.Controls.Add(pick);
+                var ok = Ui.Button("変える", true); ok.DialogResult = DialogResult.OK;
+                var cancel = Ui.Button("キャンセル"); cancel.DialogResult = DialogResult.Cancel;
+                f.AcceptButton = ok; f.CancelButton = cancel;
+                f.Controls.Add(Ui.ButtonRow(cancel, ok));
+                if (f.ShowDialog(FindForm()) != DialogResult.OK) return;
+                try { plant.Photos[index] = Store.SetPhotoMonth(plant.Photos[index], pick.Value.Year, pick.Value.Month); }
+                catch (Exception ex) { MessageBox.Show(this, "変えられませんでした: " + ex.Message, "撮影月"); return; }
+            }
+            Changed?.Invoke(plant);
+            ShowPlant(plant);
         }
 
         public void SetCover(int index)

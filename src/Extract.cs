@@ -11,6 +11,7 @@ namespace GardenZukan
     {
         public bool Checked;
         public string Name = "", Cultivar = "", Genre = "", Source = "", SourceDetail = "", Shop = "", Url = "", Date = "", Price = "";
+        public string Note = "", Location = "";
         public string Photo;          // 写真ファイル（商品タグの写真など）
         public string Original = "";  // 元の文（商品名など）
         public int Score;
@@ -44,6 +45,85 @@ namespace GardenZukan
             return s;
         }
 
+        // 大きさ・苗の形などの言葉（植物名・品種名のどちらからも外す）
+        const string SizeWords = @"\(?\s*(\d+(\.\d+)?\s*(号|寸|cm|センチ|L|リットル|mm|m)\s*(鉢|ポット|スリット鉢|ロング|ロングポット)?|樹高\s*[\d.~〜\-]+\s*(cm|m)?(前後|程度|位)?|\d+年生|大苗|新苗|中苗|開花株|開花苗|ポット苗|鉢植え|鉢苗|苗木|苗|1株|\d+株|\d+球|\d+本|\d+個|\d+鉢|\d+粒|セット|根巻き|株立ち?|単木|単幹|接ぎ木|挿し木|実生|プラ鉢|素焼き鉢|鉢|ポット)\s*\)?";
+
+        // 品種名の前後に付きがちな説明の言葉
+        static readonly string[] Descriptors =
+        {
+            "四季咲き性", "四季咲き", "一季咲き", "返り咲き", "繰り返し咲き", "二季咲き", "秋咲き", "春咲き", "冬咲き", "早咲き", "遅咲き",
+            "極大輪", "大輪", "中大輪", "中輪", "小輪", "極小輪", "房咲き", "一重咲き", "半八重咲き", "八重咲き", "万重咲き", "カップ咲き", "ロゼット咲き", "剣弁高芯咲き",
+            "強香", "中香", "微香", "芳香", "香りが良い", "良い香り", "香り",
+            "新品種", "人気品種", "定番品種", "希少品種", "珍しい", "レア", "品種",
+            "春苗", "秋苗", "冬苗", "国産", "輸入", "耐病性", "強健", "丈夫", "育てやすい", "初心者向け", "おすすめ",
+            "常緑", "半常緑", "落葉", "耐寒性", "耐暑性", "宿根草", "多年草", "一年草", "花苗", "シンボルツリー", "庭木", "生垣", "グランドカバー", "グラウンドカバー",
+        };
+
+        // 品種名からは外すが、植物名としては残す言葉（系統・種類）
+        static readonly string[] TypeWords =
+        {
+            "つるバラ", "ツルバラ", "つる性", "木立性", "木立バラ", "半つる性", "半つる", "シュラブローズ", "シュラブ", "イングリッシュローズ", "デビッドオースチン", "デビッド・オースチン", "オースチン",
+            "オールドローズ", "ミニバラ", "フロリバンダ", "ハイブリッドティー", "ランブラー", "クライミング",
+            "新枝咲き", "旧枝咲き", "新旧両枝咲き", "テキセンシス系", "インテグリフォリア系", "ビチセラ系", "ヴィチセラ系", "パテンス系", "フロリダ系", "モンタナ系", "アーマンディー系", "ジャックマニー系",
+        };
+
+        static string RemoveWords(string s, IEnumerable<string> words)
+        {
+            foreach (var w in words.OrderByDescending(x => x.Length))
+            {
+                // カタカナの言葉は、ほかのカタカナの言葉の一部なら消さない（グレビレア の「レア」など）
+                var kana = Regex.IsMatch(w, @"^[ァ-ヶー・]+$");
+                s = kana ? Regex.Replace(s, @"(?<![ァ-ヶー・])" + Regex.Escape(w) + @"(?![ァ-ヶー])", " ") : s.Replace(w, " ");
+            }
+            return s;
+        }
+
+        static string Tidy(string s) => Regex.Replace(s, @"\s+", " ").Trim(' ', '・', '/', '-', ',', '、', '。', '(', ')', '（', '）', ':', '：', '~', '〜', '|', '｜', '_', '+', '&');
+
+        /// <summary>
+        /// 品種名から余計な文字を消して、品種名だけにする
+        /// （例: 「'ピエール・ドゥ・ロンサール'(Pierre de Ronsard) 大苗 つるバラ 強香」→「ピエール・ドゥ・ロンサール」）
+        /// </summary>
+        public static string CleanCultivar(string cultivar, string plantName = "")
+        {
+            if (string.IsNullOrWhiteSpace(cultivar)) return "";
+            var s = CleanTitle(cultivar);
+            // かっこ書き（英名・説明）は外す。かっこの中にしか文字がなければ中身を使う
+            var outside = Tidy(Regex.Replace(s, @"[(（][^()（）]*[)）]", " "));
+            if (outside != "") s = outside;
+            s = Regex.Replace(s, "[「」『』'‘’\"“”〈〉<>]", " ");
+            s = Regex.Replace(s, SizeWords, " ", RegexOptions.IgnoreCase);
+            s = RemoveWords(s, Descriptors);
+            s = RemoveWords(s, TypeWords);
+            s = Regex.Replace(s, @"(19|20)\d\d\s*年(産|春|秋|度)?", " ");
+            // 植物名が入っていれば外す（例: クレマチス プリンセスダイアナ → プリンセスダイアナ）
+            if (!string.IsNullOrEmpty(plantName))
+            {
+                var name = plantName.Trim();
+                if (name.Length >= 2) s = s.Replace(name, " ");
+            }
+            var head = s.Trim().Split(' ');
+            if (head.Length >= 2 && Catalog.Match(head[0]) is Catalog.Entry e && !Catalog.Normalize(string.Join("", head.Skip(1))).Contains(Catalog.Normalize(head[0])))
+            {
+                // 先頭が植物名（バラ・クレマチスなど）で、品種名の一部ではないとき
+                var isCultivarItself = e.Aliases.Any(a => Catalog.Normalize(a) == Catalog.Normalize(head[0])) && e.Name.Split('（')[0] != head[0] && Catalog.Normalize(head[0]).Length > 4;
+                if (!isCultivarItself) s = string.Join(" ", head.Skip(1));
+            }
+            s = Tidy(s);
+            // 植物の種類の名前だけが残ったら、品種名はなし
+            if (s.Length < 2) return "";
+            var ns = Catalog.Normalize(s);
+            if (!string.IsNullOrEmpty(plantName))
+            {
+                // 植物名そのもの（またはその図鑑の項目名）なら品種名はなし。アジサイ「アナベル」のように別の項目名は品種名として残す
+                var pe = Catalog.Match(plantName);
+                if (ns == Catalog.Normalize(plantName) || pe != null && ns == Catalog.Normalize(pe.Name.Split('（')[0])) return "";
+            }
+            else if (Catalog.Entries.Any(x => Catalog.Normalize(x.Name.Split('（')[0]) == ns)) return "";
+            if (Regex.IsMatch(s, @"^[\d\s.,]+$")) return "";
+            return s.Length > 40 ? s.Substring(0, 40).Trim() : s;
+        }
+
         /// <summary>商品名を「植物名」「品種名」に分ける（例: クレマチス プリンセスダイアナ 3号ポット → クレマチス / プリンセスダイアナ）</summary>
         public static (string name, string cultivar) SplitName(string title)
         {
@@ -52,20 +132,22 @@ namespace GardenZukan
             var q = Regex.Match(s, @"[「『'‘""“](?<c>[^」』'’""”]{2,30})[」』'’""”]");
             string cultivar = q.Success ? q.Groups["c"].Value.Trim() : "";
             if (q.Success) s = (s.Substring(0, q.Index) + " " + s.Substring(q.Index + q.Length)).Trim();
-            // 大きさ・形の言葉は名前から外す
-            s = Regex.Replace(s, @"\(?\s*(\d+(\.\d+)?\s*(号|寸|cm|センチ|L|リットル|mm|m)\s*(鉢|ポット|スリット鉢|ロング)?|樹高\s*[\d.~〜\-]+\s*(cm|m)?|\d+年生|大苗|新苗|中苗|開花株|開花苗|ポット苗|鉢植え|苗木|苗|1株|\d+株|\d+球|\d+本|\d+個|\d+鉢|セット|根巻き|株立ち?|単木|接ぎ木|挿し木|実生|プラ鉢|鉢)\s*\)?", " ", RegexOptions.IgnoreCase);
+            // 大きさ・形・説明の言葉は名前から外す
+            s = Regex.Replace(s, SizeWords, " ", RegexOptions.IgnoreCase);
+            s = RemoveWords(s, Descriptors);
+            s = Regex.Replace(s, @"[(（][A-Za-z0-9 .,'&\-]*[)）]", " ");   // 英名のかっこ書き
             s = Regex.Replace(s, @"[()（）]\s*[()（）]", " ");
-            s = Regex.Replace(s, @"\s+", " ").Trim(' ', '・', '/', '-', ',', '、', '(', ')', '（', '）');
-            if (s.Length == 0) return (title.Trim(), cultivar);
+            s = Tidy(s);
+            if (s.Length == 0) return (Tidy(CleanTitle(title)), CleanCultivar(cultivar));
             // 先頭の言葉が図鑑の植物名なら、残りを品種名にする（例: バラ アイスバーグ、アジサイ アナベル）
             if (cultivar == "")
             {
                 var parts = s.Split(' ');
                 if (parts.Length >= 2 && Catalog.Match(parts[0]) != null)
-                    return (parts[0], string.Join(" ", parts.Skip(1)));
+                    return (parts[0], CleanCultivar(string.Join(" ", parts.Skip(1)), parts[0]));
             }
             if (s.Length > 40) s = s.Substring(0, 40).Trim();
-            return (s, cultivar);
+            return (s, CleanCultivar(cultivar, s));
         }
 
         // 植物ではない園芸用品
@@ -121,24 +203,95 @@ namespace GardenZukan
             return Dedupe(list);
         }
 
-        /// <summary>改行区切りのリスト（1 行に 1 つ。「名前, ジャンル」「名前<TAB>ジャンル」も可）</summary>
+        // リストの見出しの名前 → 列の役割
+        static readonly (string role, string[] names)[] ListColumns =
+        {
+            ("name", new[] { "植物名", "名前", "植物", "商品名", "name" }),
+            ("cultivar", new[] { "品種名", "品種", "cultivar" }),
+            ("genre", new[] { "ジャンル", "分類", "genre" }),
+            ("date", new[] { "購入日", "日付", "注文日", "date" }),
+            ("shop", new[] { "お店", "店", "ショップ", "購入先", "購入店", "shop" }),
+            ("price", new[] { "価格", "金額", "値段", "price" }),
+            ("url", new[] { "url", "購入ページ", "リンク" }),
+            ("note", new[] { "メモ", "備考", "note" }),
+            ("location", new[] { "場所", "植えている場所", "location" }),
+            ("source", new[] { "取り込み元", "出どころ", "source" }),
+            ("detail", new[] { "メールの件名", "件名", "subject" }),
+        };
+
+        static string[] SplitCols(string line) => line.Contains('\t') ? line.Split('\t') : Regex.Split(line, @"\s*[,，]\s*");
+
+        /// <summary>
+        /// 改行区切りのリスト（1 行に 1 つ）。次の形を読める:
+        /// ・商品名だけ（植物名と品種名に分ける）
+        /// ・「名前, ジャンル」「名前&lt;TAB&gt;ジャンル&lt;TAB&gt;品種」
+        /// ・1 行目が見出しの表（植物名・品種名・ジャンル・購入日・お店・価格・URL・メモ・場所・取り込み元・件名。タブかカンマ区切り）
+        /// </summary>
         public static List<Candidate> FromList(string text, IList<string> genres, string defaultGenre)
         {
             var list = new List<Candidate>();
-            foreach (var raw in text.Replace("\r", "").Split('\n'))
+            var lines = text.Replace("\r", "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("#")).ToList();
+            if (lines.Count == 0) return list;
+            // 見出しの行があるか
+            Dictionary<string, int> map = null;
+            var headCols = SplitCols(lines[0]).Select(c => c.Trim().Trim('"').ToLowerInvariant()).ToArray();
+            foreach (var (role, names) in ListColumns)
             {
-                var line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith("#")) continue;
-                var cols = line.Split('\t');
-                if (cols.Length == 1) cols = Regex.Split(line, @"\s*[,，]\s*");
-                var title = cols[0].Trim();
-                var genre = cols.Length > 1 && genres.Contains(cols[1].Trim()) ? cols[1].Trim()
-                    : !string.IsNullOrEmpty(defaultGenre) ? defaultGenre : Catalog.GuessGenre(title, genres);
-                var (name, cultivar) = SplitName(title);
-                if (cols.Length > 2 && cols[2].Trim() != "") cultivar = cols[2].Trim();
-                list.Add(new Candidate { Name = name, Cultivar = cultivar, Genre = genre, Original = line, Source = "リスト", Checked = true, Score = 9 });
+                var i = Array.FindIndex(headCols, c => names.Contains(c));
+                if (i >= 0) { map = map ?? new Dictionary<string, int>(); map[role] = i; }
+            }
+            if (map != null && map.ContainsKey("name")) lines.RemoveAt(0); else map = null;
+
+            foreach (var line in lines)
+            {
+                var cols = SplitCols(line).Select(c => c.Trim().Trim('"').Trim()).ToArray();
+                string Col(string role) => map != null && map.TryGetValue(role, out var i) && i < cols.Length ? cols[i] : "";
+                var c = new Candidate { Original = line, Source = "リスト", Checked = true, Score = 9 };
+                if (map != null)
+                {
+                    var rawName = Col("name");
+                    var rawCultivar = Col("cultivar");
+                    var (name, cultivar) = SplitName(rawCultivar == "" ? rawName : rawName);
+                    if (rawCultivar != "")
+                    {
+                        // 品種名の列があれば、植物名の列はそのまま（大きさなどの言葉だけ外す）を使う
+                        name = Tidy(RemoveWords(Regex.Replace(CleanTitle(rawName), SizeWords, " ", RegexOptions.IgnoreCase), Descriptors));
+                        if (name == "") name = rawName;
+                        cultivar = CleanCultivar(rawCultivar, name);
+                    }
+                    c.Name = name;
+                    c.Cultivar = cultivar;
+                    var g = Col("genre");
+                    c.Genre = genres.Contains(g) ? g : !string.IsNullOrEmpty(defaultGenre) ? defaultGenre : Catalog.GuessGenre(rawName + " " + rawCultivar, genres);
+                    c.Date = NormalizeDate(Col("date"));
+                    c.Shop = Col("shop");
+                    c.Price = Col("price");
+                    c.Url = Col("url");
+                    c.Note = Col("note");
+                    c.Location = Col("location");
+                    c.SourceDetail = Col("detail");
+                    var src = Col("source");
+                    if (new[] { "メール", "ブックマーク", "商品タグ", "手動", "リスト" }.Contains(src)) c.Source = src;
+                }
+                else
+                {
+                    var title = cols[0];
+                    c.Genre = cols.Length > 1 && genres.Contains(cols[1]) ? cols[1]
+                        : !string.IsNullOrEmpty(defaultGenre) ? defaultGenre : Catalog.GuessGenre(title, genres);
+                    (c.Name, c.Cultivar) = SplitName(title);
+                    if (cols.Length > 2 && cols[2] != "") c.Cultivar = CleanCultivar(cols[2], c.Name);
+                }
+                if (c.Name != "") list.Add(c);
             }
             return list;
+        }
+
+        static string NormalizeDate(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "";
+            s = s.Normalize(System.Text.NormalizationForm.FormKC);
+            var m = Regex.Match(s, @"(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})");
+            return m.Success ? int.Parse(m.Groups[1].Value).ToString("0000") + "-" + int.Parse(m.Groups[2].Value).ToString("00") + "-" + int.Parse(m.Groups[3].Value).ToString("00") : s;
         }
 
         public static Candidate FromBookmark(Bookmark b, IList<string> genres)

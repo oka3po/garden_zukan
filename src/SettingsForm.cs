@@ -12,12 +12,14 @@ namespace GardenZukan
         readonly NumericUpDown numWinter;
         readonly ListBox lstGenres;
         readonly TextBox txtGenre;
+        readonly ListBox lstSites;
+        readonly TextBox txtSiteName, txtSiteUrl;
 
         public SettingsForm(Settings settings, Func<string, int> countOf)
         {
             this.settings = settings;
-            Ui.Setup(this, "設定", new Size(560, 620));
-            var p = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(16, 8, 16, 4) };
+            Ui.Setup(this, "設定", new Size(600, 760));
+            var p = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(16, 8, 16, 4), AutoScroll = true };
             p.Controls.Add(Ui.Heading("お住まいの地域"));
             var row = new FlowLayoutPanel { AutoSize = true };
             row.Controls.Add(new Label { Text = "冬の最低気温", AutoSize = true, Margin = new Padding(3, 7, 8, 3) });
@@ -33,7 +35,7 @@ namespace GardenZukan
             var g = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill };
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            lstGenres = new ListBox { Height = 260, Dock = DockStyle.Fill, IntegralHeight = false, FormattingEnabled = true };
+            lstGenres = new ListBox { Height = 200, Dock = DockStyle.Fill, IntegralHeight = false, FormattingEnabled = true };
             lstGenres.Items.AddRange(settings.Genres.Cast<object>().ToArray());
             lstGenres.Format += (s, e) => { var n = countOf((string)e.ListItem); e.Value = e.ListItem + (n > 0 ? "（" + n + "）" : ""); };
             var btns = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown };
@@ -61,6 +63,53 @@ namespace GardenZukan
             g.Controls.Add(txtGenre, 0, 1);
             p.Controls.Add(g);
 
+            p.Controls.Add(Ui.Heading("調べるサイト"));
+            var sg = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill };
+            sg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            sg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            lstSites = new ListBox { Height = 120, Dock = DockStyle.Fill, IntegralHeight = false };
+            foreach (var x in settings.Sites) lstSites.Items.Add(new RefSite(x.Name, x.Url));
+            txtSiteName = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 6, 3, 3) };
+            Ui.SetCue(txtSiteName, "サイトの名前（例: おぎはら植物園）");
+            txtSiteUrl = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
+            Ui.SetCue(txtSiteUrl, "検索の URL（例: https://www.google.com/search?q={q}）");
+            lstSites.SelectedIndexChanged += (s, e) =>
+            {
+                if (lstSites.SelectedItem is RefSite r) { txtSiteName.Text = r.Name; txtSiteUrl.Text = r.Url; }
+            };
+            var sb = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown };
+            Button SB(string t, EventHandler h) { var b = new Button { Text = t, Width = 110, Height = 30, Margin = new Padding(6, 0, 0, 6) }; b.Click += h; sb.Controls.Add(b); return b; }
+            RefSite Typed()
+            {
+                var r = new RefSite(txtSiteName.Text, txtSiteUrl.Text);
+                if (r.Name == "" || r.Url == "") { MessageBox.Show(this, "下の欄に名前と URL を入れてから押してください", Text); return null; }
+                return r;
+            }
+            SB("追加", (s, e) => { var r = Typed(); if (r != null) { lstSites.Items.Add(r); lstSites.SelectedItem = r; } });
+            SB("書き換える", (s, e) =>
+            {
+                var i = lstSites.SelectedIndex;
+                if (i < 0) return;
+                var r = Typed(); if (r == null) return;
+                lstSites.Items[i] = r; lstSites.SelectedIndex = i;
+            });
+            SB("上へ", (s, e) => MoveIn(lstSites, -1));
+            SB("下へ", (s, e) => MoveIn(lstSites, 1));
+            SB("削除", (s, e) => { if (lstSites.SelectedIndex >= 0) lstSites.Items.RemoveAt(lstSites.SelectedIndex); });
+            SB("最初の状態に戻す", (s, e) =>
+            {
+                foreach (var d in RefSite.Defaults())
+                    if (!lstSites.Items.Cast<RefSite>().Any(x => x.Name == d.Name)) lstSites.Items.Add(d);
+            });
+            sg.Controls.Add(lstSites, 0, 0);
+            sg.Controls.Add(sb, 1, 0);
+            sg.Controls.Add(txtSiteName, 0, 1);
+            sg.Controls.Add(txtSiteUrl, 0, 2);
+            p.Controls.Add(sg);
+            var n3 = Ui.Note("詳しい画面の「調べる」にボタンが並びます。URL の中の " + RefSite.Help + " に置き換えて開きます。");
+            n3.MaximumSize = new Size(540, 0);
+            p.Controls.Add(n3);
+
             p.Controls.Add(Ui.Heading("データ"));
             var dataRow = new FlowLayoutPanel { AutoSize = true };
             var open = new Button { Text = "データのフォルダを開く", AutoSize = true };
@@ -81,6 +130,7 @@ namespace GardenZukan
                 settings.WinterMin = (double)numWinter.Value;
                 settings.Genres = lstGenres.Items.Cast<string>().ToList();
                 if (settings.Genres.Count == 0) settings.Genres = Settings.DefaultGenres.ToList();
+                settings.Sites = lstSites.Items.Cast<RefSite>().ToList();
                 settings.Save();
                 DialogResult = DialogResult.OK;
             };
@@ -102,8 +152,11 @@ namespace GardenZukan
             txtGenre.Text = "";
         }
 
-        void MoveSel(int d)
+        void MoveSel(int d) => MoveIn(lstGenres, d);
+
+        static void MoveIn(ListBox lst, int d)
         {
+            var lstGenres = lst;
             var i = lstGenres.SelectedIndex;
             var j = i + d;
             if (i < 0 || j < 0 || j >= lstGenres.Items.Count) return;
