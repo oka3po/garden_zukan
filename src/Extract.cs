@@ -111,7 +111,8 @@ namespace GardenZukan
             }
             s = Tidy(s);
             // 植物の種類の名前だけが残ったら、品種名はなし
-            if (s.Length < 2) return "";
+            // 1 文字は「紅」「雅」のような漢字の品種名だけ残す
+            if (s.Length == 0 || s.Length < 2 && !Regex.IsMatch(s, @"^\p{IsCJKUnifiedIdeographs}$")) return "";
             var ns = Catalog.Normalize(s);
             if (!string.IsNullOrEmpty(plantName))
             {

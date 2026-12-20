@@ -271,7 +271,7 @@ namespace GardenZukan
             new RefSite("Google 画像", "https://www.google.com/search?tbm=isch&q={q}"),
         };
 
-        public const string OgiharaUrl = "https://www.google.com/search?q={q}+%E3%81%8A%E3%81%8E%E3%81%AF%E3%82%89%E6%A4%8D%E7%89%A9%E5%9C%92";
+        public const string OgiharaUrl = "https://www.google.com/search?q={q}+site%3Aitem.rakuten.co.jp%2Fogis";
 
         public const string Help = "{q} = 植物名と品種名、{name} = 植物名、{cultivar} = 品種名（なければ植物名）、{wiki} = 図鑑の Wikipedia の項目名";
 

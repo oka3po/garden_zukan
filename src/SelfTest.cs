@@ -75,6 +75,8 @@ namespace GardenZukan
             var csv = Extract.FromList("植物名,品種名,お店\nアジサイ,アナベル 5号,楽天\n", genres, null);
             Eq("CSV の表", "アジサイ/アナベル/楽天", csv[0].Name + "/" + csv[0].Cultivar + "/" + csv[0].Shop);
 
+            Eq("漢字 1 文字の品種名", "紅", Extract.CleanCultivar("紅", "ヤマアジサイ"));
+            Eq("1 文字のかなは品種名にしない", "", Extract.CleanCultivar("ー", "バラ"));
             // 写真の撮影年月・調べるサイト
             Eq("写真の撮影日", "2025-06-03", Store.PhotoDate("abc/20250603_101500.jpg").ToString("yyyy-MM-dd"));
             Eq("写真の撮影日（連番）", "2024-11", Store.PhotoDate("abc/20241130_235959_2.png").ToString("yyyy-MM"));
