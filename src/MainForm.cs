@@ -76,7 +76,10 @@ namespace GardenZukan
             Shown += (s, e) =>
             {
                 ApplySplits();
+                var fixedNames = Extract.FixNames(plants);
+                if (fixedNames > 0) Save();
                 RefreshAll();
+                if (fixedNames > 0) lblStatus.Text = "植物名・品種名から、ウェブページの題名の余計な文字を消しました（" + fixedNames + " 件）";
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
                 if (files != null && files.Length > 0) BeginInvoke((Action)(() => DropFiles(files.Where(File.Exists).ToArray(), null)));
@@ -146,6 +149,13 @@ namespace GardenZukan
             moreMenu.Items.Add("一覧を CSV に書き出す…", null, (s, e) => ExportCsv());
             moreMenu.Items.Add(new ToolStripSeparator());
             moreMenu.Items.Add("同じ植物（2 回買った植物）をまとめる…", null, (s, e) => MergeDupes());
+            moreMenu.Items.Add("すべての画像を探し直す…", null, (s, e) => RefetchAllImages());
+            moreMenu.Items.Add("植物名・品種名を整える", null, (s, e) =>
+            {
+                var n = Extract.FixNames(plants);
+                if (n > 0) { Save(); RefreshAll(); }
+                lblStatus.Text = n > 0 ? n + " 件の植物名・品種名を整えました" : "整える植物名はありませんでした";
+            });
             moreMenu.Items.Add("データのフォルダを開く", null, (s, e) => { Directory.CreateDirectory(Store.Dir); Ui.OpenUrl(Store.Dir); });
             moreMenu.Items.Add(new ToolStripSeparator());
             moreMenu.Items.Add("図鑑に載っている植物（" + Catalog.Entries.Count + " 種類）", null).Enabled = false;
@@ -558,24 +568,47 @@ namespace GardenZukan
         {
             var p = (Plant)c.Tag;
             var cover = p.Photos.Select(Store.PhotoPath).FirstOrDefault(File.Exists);
-            Task<Image> task;
             if (cover != null)
-            {
                 lock (thumbCache) if (thumbCache.TryGetValue(cover, out var cached)) { c.Image = new Bitmap(cached); return; }
-                task = Task.Run(() => (Image)Images.Thumb(cover, 540));
-            }
-            else
+            if (cover == null) c.Placeholder = "画像を取得中";
+            var fileTask = cover != null ? Task.FromResult(cover) : Images.Auto(p).ContinueWith(t => t.IsFaulted ? null : t.Result?.File);
+            fileTask.ContinueWith(ft =>
             {
-                c.Placeholder = "画像を取得中";
-                task = Images.Auto(p).ContinueWith(t => t.Result?.File == null ? null : (Image)Images.Thumb(t.Result.File, 540));
-            }
-            task.ContinueWith(t =>
+                var f = ft.Result;
+                if (f == null) return (f, (Image)null);
+                lock (thumbCache) if (thumbCache.TryGetValue(f, out var ci)) return (f, (Image)new Bitmap(ci));
+                return (f, (Image)Images.Thumb(f, 540));
+            }, TaskScheduler.Default).ContinueWith(t =>
             {
-                if (gen != listGen || !cards.Items.Contains(c)) { t.Result?.Dispose(); return; }
-                if (t.Result == null) { c.Placeholder = "画像なし"; c.Refresh(); return; }
-                if (cover != null) lock (thumbCache) { if (!thumbCache.ContainsKey(cover)) thumbCache[cover] = new Bitmap(t.Result); }
-                c.Image = t.Result;
+                var (file, img) = t.Result;
+                if (gen != listGen || !cards.Items.Contains(c)) { img?.Dispose(); return; }
+                if (img == null) { c.Placeholder = "画像なし"; c.Refresh(); return; }
+                lock (thumbCache) { if (!thumbCache.ContainsKey(file)) thumbCache[file] = new Bitmap(img); }
+                c.Image = img;
             }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        /// <summary>すべての植物の画像を、品種の画像を優先して探し直す（自分の写真はそのまま）</summary>
+        void RefetchAllImages()
+        {
+            var targets = plants.Where(p => p.Photos.Count == 0).ToList();
+            if (MessageBox.Show(this, "自分の写真がない " + targets.Count + " 種類の植物の画像を、はじめから探し直しますか？\n" +
+                "品種名がある植物は、品種そのものの画像（購入ページ・楽天市場の商品・Wikipedia）を優先して探します。自分で入れた写真は変わりません。\n" +
+                "インターネットから取り直すので、数分かかることがあります。", "画像を探し直す", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            Images.ForgetAll();
+            lock (thumbCache) { foreach (var i in thumbCache.Values) i.Dispose(); thumbCache.Clear(); }
+            RefreshCards();
+            detail.ShowPlant(current);
+            var done = 0; var found = 0;
+            lblStatus.Text = "画像を探しています… 0 / " + targets.Count;
+            foreach (var p in targets)
+                Images.Auto(p).ContinueWith(t =>
+                {
+                    done++;
+                    if (!t.IsFaulted && t.Result != null) found++;
+                    lblStatus.Text = done < targets.Count ? "画像を探しています… " + done + " / " + targets.Count
+                        : "画像を探し直しました: " + found + " / " + targets.Count + " 種類で見つかりました（見つからない植物は、写真を入れるか、カードの右クリック →「画像を探し直す」）";
+                }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
         void SelectPlant(Plant p)

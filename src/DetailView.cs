@@ -292,7 +292,8 @@ namespace GardenZukan
             if (cover != null)
             {
                 lblHeroCredit.Text = "表紙の写真（" + p.Photos.Count + " 枚中）";
-                Task.Run(() => Images.Load(cover)).ContinueWith(t => SetHero(t.Result, myGen), TaskScheduler.FromCurrentSynchronizationContext());
+                // 大きな写真をそのまま読むと遅いので、画面に合う大きさの縮小（保存済みならそれ）を使う
+                Task.Run(() => (Image)Images.Thumb(cover, 1280)).ContinueWith(t => SetHero(t.Result, myGen), TaskScheduler.FromCurrentSynchronizationContext());
             }
             else
             {
@@ -314,7 +315,7 @@ namespace GardenZukan
         void LoadAutoImage(Plant p, int myGen)
         {
             lblHeroCredit.Text = "画像を探しています…";
-            Images.Auto(p).ContinueWith(t => t.Result?.File == null ? (null, null) : (Images.Load(t.Result.File), t.Result), TaskScheduler.Default)
+            Images.Auto(p).ContinueWith(t => t.Result?.File == null ? (null, null) : ((Image)Images.Thumb(t.Result.File, 1280), t.Result), TaskScheduler.Default)
                 .ContinueWith(t =>
                 {
                     var (img, info) = t.Result;

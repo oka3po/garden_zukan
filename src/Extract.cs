@@ -27,11 +27,56 @@ namespace GardenZukan
             "キャンセル", "返品", "決済", "カード", "振込", "代引", "領収", "ありがとう", "お客様", "様", "数量", "個数", "単価", "価格", "金額", "配送方法", "宅配", "ヤマト", "佐川", "ゆうパック",
         };
 
+        // 「 - 」の後ろがサイト名なら切る
+        const string SiteWords = @"(Wikipedia|ウィキペディア|LOVEGREEN|ラブグリーン|GardenStory|ガーデンストーリー|趣味の園芸|NHK|みんなの花図鑑|花図鑑|植物図鑑|ヤサシイエンゲイ|やさしい園芸|BOTANICA|ボタニカ|HORTI|ホルティ|GreenSnap|グリーンスナップ|AGRI PICK|タキイ|サカタ|楽天ブログ|Yahoo!知恵袋|note|ブログ|Instagram|YouTube|PlantiaQ&A|Plantia|プランティア|garden-vision|おぎはら植物園|図鑑|通販|公式)";
+
+        /// <summary>
+        /// ブックマークの題名など、ウェブページの題名から植物名だけを残す
+        /// （例: 「ガマズミ(ビバーナム)の育て方・栽培方法|植物図鑑|みんなの趣味の園芸(NHK出」→「ガマズミ(ビバーナム)」）
+        /// </summary>
+        public static string CleanPageTitle(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return s ?? "";
+            var t = s.Trim();
+            // 「|」「｜」で区切られていれば、最初の区切り（ページの題名）だけ
+            var bar = t.IndexOfAny(new[] { '|', '｜' });
+            if (bar > 0) t = t.Substring(0, bar).Trim();
+            // 「 - サイト名」「 – サイト名」「 / サイト名」
+            t = Regex.Replace(t, @"\s+[-–—/／]\s+.*" + SiteWords + @".*$", "", RegexOptions.IgnoreCase).Trim();
+            t = Regex.Replace(t, @"\s*[-–—]\s*(Wikipedia|ウィキペディア)\s*$", "", RegexOptions.IgnoreCase).Trim();
+            // 「〜の育て方・栽培方法」「〜とは？」「〜の花言葉」など
+            t = Regex.Replace(t, @"\s*の\s*(育て方|育てかた|栽培方法|栽培|育成|管理方法|管理|お手入れ|手入れ|剪定方法|剪定|植え替え|植え付け|増やし方|殖やし方|挿し木|種類|品種一覧|品種|特徴|花言葉|基本情報|魅力|写真|画像|図鑑|通販|販売|苗|楽しみ方|育て方のコツ)([・、と&＆\s]|[!！?？]|$).*$", "").Trim();
+            t = Regex.Replace(t, @"\s*(とは|について|って何|ってどんな)([\s!！?？。、].*|$)$", "").Trim();
+            t = Regex.Replace(t, @"^(【[^】]*】|\[[^\]]*\])\s*", "").Trim();
+            // 閉じていないかっこ（題名が途中で切れたもの）
+            t = Regex.Replace(t, @"[(（][^)）]*$", "").Trim();
+            t = t.Trim(' ', '　', '・', '-', '|', '｜', ':', '：', '~', '〜', '～');
+            return t == "" ? s.Trim() : t;
+        }
+
+        /// <summary>登録済みの植物名・品種名に、ウェブページの題名の余計な文字が残っていれば整える。直した数を返す</summary>
+        public static int FixNames(IEnumerable<Plant> plants)
+        {
+            var n = 0;
+            foreach (var p in plants)
+            {
+                var name = CleanPageTitle(p.Name);
+                var cultivar = string.IsNullOrEmpty(p.Cultivar) ? p.Cultivar : CleanPageTitle(p.Cultivar);
+                if (name != p.Name || cultivar != p.Cultivar)
+                {
+                    if (!string.IsNullOrWhiteSpace(name)) p.Name = name;
+                    p.Cultivar = cultivar ?? "";
+                    n++;
+                }
+            }
+            return n;
+        }
+
         /// <summary>商品名から余計な飾りを取る（【送料無料】、[数量限定]、価格、ショップ名など）</summary>
         public static string CleanTitle(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
-            s = s.Normalize(System.Text.NormalizationForm.FormKC);
+            s = CleanPageTitle(s.Normalize(System.Text.NormalizationForm.FormKC));
             // ショップ・サイト名
             s = Regex.Replace(s, @"^(【楽天市場】|楽天市場[:：]|Amazon(\.co\.jp)?\s*[:：]|amazon\.co\.jp[:：]|Yahoo!ショッピング[:：]?)\s*", "", RegexOptions.IgnoreCase);
             s = Regex.Replace(s, @"\s*[|｜:：\-–—]\s*(楽天市場|Amazon.*|Yahoo!ショッピング|ヤフーショッピング|PayPayモール|メルカリ|Creema|minne|楽天|通販|オンラインショップ|公式.*)\s*$", "", RegexOptions.IgnoreCase);
@@ -78,7 +123,19 @@ namespace GardenZukan
             return s;
         }
 
-        static string Tidy(string s) => Regex.Replace(s, @"\s+", " ").Trim(' ', '・', '/', '-', ',', '、', '。', '(', ')', '（', '）', ':', '：', '~', '〜', '|', '｜', '_', '+', '&');
+        static string Tidy(string s)
+        {
+            s = Regex.Replace(s, @"\s+", " ").Trim(' ', '・', '/', '-', ',', '、', '。', '(', '（', ':', '：', '~', '〜', '|', '｜', '_', '+', '&');
+            // 閉じかっこは、対になる開きかっこがないときだけ外す（「ガマズミ(ビバーナム)」は残す）
+            while (s.EndsWith(")") || s.EndsWith("）"))
+            {
+                var open = s.Count(c => c == '(' || c == '（');
+                var close = s.Count(c => c == ')' || c == '）');
+                if (open >= close) break;
+                s = s.Substring(0, s.Length - 1).TrimEnd();
+            }
+            return s;
+        }
 
         /// <summary>
         /// 品種名から余計な文字を消して、品種名だけにする

@@ -144,6 +144,22 @@ namespace GardenZukan
             Eq("OCR の空白を詰める", "クリスマスローズ 3.5号", Extract.JoinCjk("ク リ ス マ ス ロ ー ズ 3.5号"));
             Eq("タグの行選び", "クリスマスローズニゲル", Extract.TagLines("価格 498円\nクリスマスローズ ニゲル\n日当たり: 半日陰\nJAN 4900000000000")[0]);
 
+            // ウェブページの題名から植物名
+            Eq("題名: 趣味の園芸", "ガマズミ(ビバーナム)", Extract.CleanPageTitle("ガマズミ(ビバーナム)の育て方・栽培方法|植物図鑑|みんなの趣味の園芸(NHK出"));
+            Eq("題名: 取り込みでも", "ガマズミ(ビバーナム)", Extract.SplitName("ガマズミ(ビバーナム)の育て方・栽培方法|植物図鑑|みんなの趣味の園芸(NHK出").name);
+            Eq("題名: Wikipedia", "ガマズミ", Extract.CleanPageTitle("ガマズミ - Wikipedia"));
+            Eq("題名: とは", "ユーフォルビア", Extract.CleanPageTitle("ユーフォルビアとは？育て方や種類を解説 - LOVEGREEN(ラブグリーン)"));
+            Eq("題名: 花言葉", "シュウメイギク", Extract.CleanPageTitle("シュウメイギクの花言葉｜種類、特徴、色別の花言葉 - GreenSnap"));
+            Eq("題名: そのまま", "アジサイ(アナベル)", Extract.CleanPageTitle("アジサイ(アナベル)"));
+            Eq("題名: の が入った名前は残す", "ノの字の木", Extract.CleanPageTitle("ノの字の木"));
+            var junk = new Plant { Name = "ガマズミ(ビバーナム)の育て方・栽培方法|植物図鑑|みんなの趣味の園芸(NHK出" };
+            Eq("題名: 登録済みを直す", "1/ガマズミ(ビバーナム)", Extract.FixNames(new[] { junk, new Plant { Name = "バラ" } }) + "/" + junk.Name);
+            Eq("画像: 題名に品種名", true, Images.TitleHas("【楽天市場】クレマチス プリンセス・ダイアナ 3号ポット：花ひろば", "プリンセスダイアナ"));
+            Eq("画像: 題名に品種名なし", false, Images.TitleHas("クレマチス エトワールバイオレット 3号", "プリンセスダイアナ"));
+            Eq("画像: 楽天の商品 URL", "https://item.rakuten.co.jp/shop-a/cl-001/,https://item.rakuten.co.jp/shopb/x_2/",
+                string.Join(",", Images.ItemUrls("<a href=\"https://item.rakuten.co.jp/shop-a/cl-001/?iasid=1\">a</a><a href='https://item.rakuten.co.jp/shop-a/cl-001/'>b</a><a href=\"http://item.rakuten.co.jp/shopb/x_2\">c</a><a href=\"https://item.rakuten.co.jp/shopc/c/0000001/\">cat</a>")));
+            Eq("画像: ページの題名", "クレマチス 'プリンセス・ダイアナ'", Images.PageTitle("<head><meta property=\"og:title\" content=\"クレマチス &#39;プリンセス・ダイアナ&#39;\"><title>x</title>"));
+
             // 作業カレンダー
             var st = new Settings { WinterMin = -5 };
             Eq("作業: 全ジャンルに作業", 0, Settings.DefaultGenres.Count(g => !Catalog.Tasks.Any(t => t.ByGenre && t.Target == g)));
