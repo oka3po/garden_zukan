@@ -90,6 +90,15 @@ namespace GardenZukan
                 RefreshAll();
                 if (fixedNames > 0) lblStatus.Text = "植物名・品種名から、ウェブページの題名の余計な文字を消しました（" + fixedNames + " 件）";
                 if (JustUpdated) lblStatus.Text = "ガーデニング図鑑 " + Updater.Text(Updater.Current) + " に更新しました";
+                if (Store.MissingShared != null)
+                    MessageBox.Show(this, "データの場所（共有フォルダ）が見つかりません:\n" + Store.MissingShared + "\n\nこの PC のデータで開きます。OneDrive などの同期が済んでいるか、フォルダの場所が変わっていないか確かめてください（設定 → データ）。",
+                        "データの場所", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                // ほかの PC の変更を取り込む（窓を前に出したとき・1 分ごと）
+                Store.Merged += () => BeginInvoke((Action)AfterOtherPc);
+                Activated += (s2, e2) => PullOtherPc();
+                var syncTimer = new Timer { Interval = 60_000 };
+                syncTimer.Tick += (s2, e2) => { if (WindowState != FormWindowState.Minimized) PullOtherPc(); };
+                syncTimer.Start();
                 if (settings.UpdateCheck && !Images.Offline && settings.UpdateChecked != DateTime.Today.ToString("yyyy-MM-dd")) CheckUpdate(false);
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
@@ -1096,11 +1105,51 @@ namespace GardenZukan
                 foreach (var (from, to) in f.Renames)
                     foreach (var p in plants.Where(p => p.Genre == from)) p.Genre = to;
                 if (f.Renames.Count > 0) Save();
+                if (f.NewDataFolder != null) { ChangeDataFolder(f.NewDataFolder, f.CopyData); return; }
             }
             LoadWeather();
             if (filterKind == "genre" && filterValue != "" && !settings.Genres.Contains(filterValue) && !plants.Any(p => p.Genre == filterValue)) filterValue = "";
             RefreshAll();
             detail.ShowPlant(current);
+        }
+
+        /// <summary>データの場所を変えて起動し直す（folder が "" ならこの PC に戻す）</summary>
+        void ChangeDataFolder(string folder, bool copy)
+        {
+            Save();
+            settings.Save();
+            try
+            {
+                Cursor = Cursors.WaitCursor;
+                var to = folder == "" ? Store.LocalDir : folder;
+                if (copy) Store.CopyData(Store.Dir, to);
+                Store.UseFolder(folder == "" ? null : folder);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "データの場所を変えられませんでした: " + ex.Message, "データの場所", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            finally { Cursor = Cursors.Default; }
+            Application.Restart();
+        }
+
+        /// <summary>共有フォルダでほかの PC が書き換えていたら読み直す</summary>
+        void PullOtherPc()
+        {
+            if (!Store.IsShared || fillingCards) return;
+            var st = settings.Sync();
+            var pl = Store.Reload(plants);
+            if (st || pl) AfterOtherPc();
+        }
+
+        void AfterOtherPc()
+        {
+            // 同じ植物でも、ほかの PC で変わったものは新しい物に入れ替わっている
+            if (current != null) current = plants.FirstOrDefault(p => p.Id == current.Id);
+            RefreshAll();
+            detail.ShowPlant(current);
+            lblStatus.Text = "ほかの PC での変更を読み込みました（" + DateTime.Now.ToString("HH:mm") + "）";
         }
 
         /// <summary>新しい版を確かめる。manual: メニューから（結果を必ず知らせる・とばした版も出す）</summary>

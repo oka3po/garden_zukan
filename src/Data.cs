@@ -205,10 +205,17 @@ namespace GardenZukan
     /// <summary>データの置き場所と、植物一覧の読み書き</summary>
     public static class Store
     {
-        public static string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GardenZukan");
+        /// <summary>この PC のデータのフォルダ（キャッシュ・窓の位置などはいつもここ）</summary>
+        public static string LocalDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GardenZukan");
+        /// <summary>植物・写真・設定を置くフォルダ（共有フォルダを選んでいればそこ）</summary>
+        public static string Dir;
+        /// <summary>共有フォルダを選んでいるのに見つからなかったとき、その場所（この PC のデータで開いている）</summary>
+        public static string MissingShared;
         public static string PhotoDir => Path.Combine(Dir, "photos");
-        public static string CacheDir => Path.Combine(Dir, "cache");
+        public static string CacheDir => Path.Combine(LocalDir, "cache");
         static string DataFile => Path.Combine(Dir, "plants.json");
+        static string PointerFile => Path.Combine(LocalDir, "data-location.txt");
+        public static bool IsShared => !SamePath(Dir, LocalDir);
 
         static Store()
         {
@@ -216,19 +223,157 @@ namespace GardenZukan
             try
             {
                 var local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
-                if (Directory.Exists(local)) Dir = local;
+                if (Directory.Exists(local)) LocalDir = local;
             }
             catch { }
+            Dir = LocalDir;
+            // 複数の PC で使うときは、OneDrive などの同期フォルダを「データの場所」にする
+            try
+            {
+                if (File.Exists(PointerFile))
+                {
+                    var shared = File.ReadAllText(PointerFile, Encoding.UTF8).Trim();
+                    if (shared != "" && Directory.Exists(shared)) Dir = shared;
+                    else if (shared != "") MissingShared = shared;
+                }
+            }
+            catch { }
+        }
+
+        public static bool SamePath(string a, string b)
+        {
+            try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase); }
+            catch { return a == b; }
+        }
+
+        /// <summary>データの場所を変える（null ならこの PC に戻す）。次に起動したときから使う</summary>
+        public static void UseFolder(string folder)
+        {
+            Directory.CreateDirectory(LocalDir);
+            if (string.IsNullOrEmpty(folder) || SamePath(folder, LocalDir)) { if (File.Exists(PointerFile)) File.Delete(PointerFile); }
+            else File.WriteAllText(PointerFile, folder, new UTF8Encoding(false));
+        }
+
+        /// <summary>そのフォルダにある植物の数（データがなければ -1）</summary>
+        public static int CountIn(string folder)
+        {
+            try
+            {
+                var f = Path.Combine(folder, "plants.json");
+                return File.Exists(f) ? ReadFile(f).Count : -1;
+            }
+            catch { return -1; }
+        }
+
+        /// <summary>植物・写真・設定・庭マップの画像をほかのフォルダへコピーする（キャッシュは除く）</summary>
+        public static void CopyData(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (var f in Directory.GetFiles(from))
+            {
+                var name = Path.GetFileName(f);
+                if (name == "data-location.txt" || name == "settings.local.json" || name.EndsWith(".tmp")) continue;
+                File.Copy(f, Path.Combine(to, name), true);
+            }
+            var photos = Path.Combine(from, "photos");
+            if (Directory.Exists(photos))
+                foreach (var f in Directory.GetFiles(photos, "*", SearchOption.AllDirectories))
+                {
+                    var dest = Path.Combine(to, "photos", f.Substring(photos.Length).TrimStart('\\', '/'));
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    if (!File.Exists(dest)) File.Copy(f, dest);
+                }
+        }
+
+        // ---- ほかの PC と同時に使うための控え（最後に読み書きしたときの中身）
+        static Dictionary<string, string> baseJson = new Dictionary<string, string>();
+        static string diskStamp = "";
+
+        static string Stamp(string file)
+        {
+            try { var fi = new FileInfo(file); return fi.Exists ? fi.LastWriteTimeUtc.Ticks + "|" + fi.Length : ""; }
+            catch { return ""; }
+        }
+
+        static string Ser(Plant p) => Json.Serialize(p.ToJson());
+
+        static void Remember(IEnumerable<Plant> plants)
+        {
+            baseJson = new Dictionary<string, string>();
+            foreach (var p in plants) baseJson[p.Id] = Ser(p);
+            diskStamp = Stamp(DataFile);
+        }
+
+        /// <summary>ほかの PC（同期フォルダ）で plants.json が書き換わったか</summary>
+        public static bool ChangedOnDisk => File.Exists(DataFile) && Stamp(DataFile) != diskStamp;
+
+        /// <summary>
+        /// 植物ごとにまとめる。basis: 前に読み書きした中身、local: この PC の今、disk: ほかの PC が書いた今。
+        /// この PC で変えた植物はこちら、変えていない植物はディスクの方を使う。消したもの・増えたものも両方を生かす
+        /// </summary>
+        public static List<Plant> Merge(Dictionary<string, string> basis, List<Plant> local, List<Plant> disk)
+        {
+            var localById = new Dictionary<string, Plant>();
+            foreach (var p in local) localById[p.Id] = p;
+            var diskIds = new HashSet<string>(disk.Select(p => p.Id));
+            bool ChangedHere(Plant p) => !basis.TryGetValue(p.Id, out var b) || b != Ser(p);
+            var result = new List<Plant>();
+            foreach (var d in disk)
+            {
+                if (localById.TryGetValue(d.Id, out var lp))
+                {
+                    if (ChangedHere(lp)) result.Add(lp);                 // こちらで変えた
+                    else result.Add(Ser(lp) == Ser(d) ? lp : d);         // 変えていない（同じなら今のものを使い続ける）
+                }
+                else if (!basis.ContainsKey(d.Id)) result.Add(d);      // ほかの PC で増えた
+                // ここで消したものは入れない
+            }
+            foreach (var lp in local)
+            {
+                if (diskIds.Contains(lp.Id)) continue;
+                if (!basis.ContainsKey(lp.Id)) result.Add(lp);          // ここで増やした
+                else if (ChangedHere(lp)) result.Add(lp);                // ほかの PC で消したが、ここで変えた（残す）
+            }
+            return result;
+        }
+
+        static List<Plant> ReadFile(string file)
+        {
+            if (Json.Parse(File.ReadAllText(file, Encoding.UTF8)) is Dictionary<string, object> root
+                && root.TryGetValue("plants", out var v) && v is List<object> list)
+                return list.OfType<Dictionary<string, object>>().Select(Plant.FromJson).ToList();
+            throw new InvalidDataException("plants.json を読めません");
+        }
+
+        /// <summary>
+        /// ほかの PC で書き換わっていたら読み直して、この PC の変更とまとめる（plants の中身を入れ替える）。
+        /// 変わったら true
+        /// </summary>
+        public static bool Reload(List<Plant> plants)
+        {
+            if (!ChangedOnDisk) return false;
+            List<Plant> disk;
+            try { disk = ReadFile(DataFile); }
+            catch { return false; }   // 同期の途中で読めないことがある（次の機会に）
+            foreach (var p in plants) p.Tidy();
+            var merged = Merge(baseJson, plants, disk);
+            var changed = merged.Count != plants.Count || merged.Where((p, i) => !ReferenceEquals(p, plants[i])).Any();
+            plants.Clear();
+            plants.AddRange(merged);
+            Remember(disk);
+            // この PC の変更がまだディスクにない植物は、控えをこちらの中身にしない（次の保存で書く）
+            foreach (var p in merged.Where(x => !disk.Any(d => d.Id == x.Id && Ser(d) == Ser(x)))) baseJson.Remove(p.Id);
+            return changed;
         }
 
         public static List<Plant> Load()
         {
             try
             {
-                if (!File.Exists(DataFile)) return new List<Plant>();
-                if (Json.Parse(File.ReadAllText(DataFile, Encoding.UTF8)) is Dictionary<string, object> root
-                    && root.TryGetValue("plants", out var v) && v is List<object> list)
-                    return list.OfType<Dictionary<string, object>>().Select(Plant.FromJson).ToList();
+                if (!File.Exists(DataFile)) { Remember(new Plant[0]); return new List<Plant>(); }
+                var list = ReadFile(DataFile);
+                Remember(list);
+                return list;
             }
             catch (Exception ex)
             {
@@ -239,10 +384,15 @@ namespace GardenZukan
             return new List<Plant>();
         }
 
+        /// <summary>保存のときに、ほかの PC の変更をまとめ込んだら呼ばれる（一覧を描き直す）</summary>
+        public static event Action Merged;
+
         public static void Save(List<Plant> plants)
         {
             Directory.CreateDirectory(Dir);
             foreach (var p in plants) p.Tidy();
+            // ほかの PC が先に書いていたら、上書きせずにまとめてから書く
+            if (Reload(plants)) Merged?.Invoke();
             var root = new Dictionary<string, object> { ["version"] = 2.0, ["plants"] = plants.Select(p => (object)p.ToJson()).ToList() };
             var tmp = DataFile + ".tmp";
             File.WriteAllText(tmp, Json.Serialize(root), new UTF8Encoding(false));
@@ -254,6 +404,7 @@ namespace GardenZukan
                 File.Delete(DataFile);
             }
             File.Move(tmp, DataFile);
+            Remember(plants);
         }
 
         public static string PhotoPath(string rel) => Path.Combine(PhotoDir, rel);
@@ -352,46 +503,125 @@ namespace GardenZukan
             { "樹木", "果樹", "バラ", "クレマチス", "オージープランツ", "宿根草", "一年草", "球根", "多肉・サボテン", "観葉植物", "ハーブ・野菜", "グラス・シダ", "つる植物", "その他" };
 
         static string FilePath => Path.Combine(Store.Dir, "settings.json");
+        static string LocalPath => Path.Combine(Store.LocalDir, "settings.local.json");
+
+        /// <summary>PC ごとの設定（共有フォルダを使うときも、この PC にだけ保存する）</summary>
+        public static readonly string[] LocalKeys = { "x", "y", "w", "h", "split1", "split2", "maximized", "theme", "cardSize", "listFolder", "updateChecked" };
+
+        // 最後に読み書きした共有の設定（キーごとの JSON）と、ファイルの日時
+        Dictionary<string, string> basis = new Dictionary<string, string>();
+        string stamp = "";
+
+        static Dictionary<string, object> ReadDict(string file)
+        {
+            try { return File.Exists(file) ? Json.Parse(File.ReadAllText(file, Encoding.UTF8)) as Dictionary<string, object> : null; }
+            catch { return null; }
+        }
+
+        static string Stamp(string file)
+        {
+            try { var fi = new FileInfo(file); return fi.Exists ? fi.LastWriteTimeUtc.Ticks + "|" + fi.Length : ""; }
+            catch { return ""; }
+        }
 
         public static Settings Load()
         {
             var s = new Settings();
-            try
+            var d = ReadDict(FilePath);
+            if (d != null) { try { Read(s, d); } catch { } }
+            s.Remember(d ?? new Dictionary<string, object>());
+            // PC ごとの設定（共有をやめたあとも、窓の位置などを引き継ぐ）
             {
-                if (!File.Exists(FilePath)) return s;
-                if (!(Json.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) is Dictionary<string, object> d)) return s;
-                string S(string k, string def) => d.TryGetValue(k, out var v) && v is string str ? str : def;
-                int I(string k, int def) => d.TryGetValue(k, out var v) && v is double x ? (int)x : def;
-                s.Theme = S("theme", s.Theme);
-                s.CardSize = I("cardSize", s.CardSize);
-                s.Sort = S("sort", s.Sort);
-                if (d.TryGetValue("winterMin", out var wm) && wm is double w) s.WinterMin = w;
-                if (d.TryGetValue("genres", out var g) && g is List<object> gl && gl.Count > 0) s.Genres = gl.Select(x => Convert.ToString(x)).Where(x => x != "").ToList();
-                s.X = I("x", -1); s.Y = I("y", 0); s.W = I("w", s.W); s.H = I("h", s.H);
-                s.Split1 = I("split1", s.Split1); s.Split2 = I("split2", s.Split2);
-                s.Maximized = d.TryGetValue("maximized", out var m) && m is bool mb && mb;
-                if (d.TryGetValue("galleryByMonth", out var gm) && gm is bool gmb) s.GalleryByMonth = gmb;
-                s.PlaceName = S("placeName", "");
-                if (d.TryGetValue("lat", out var la) && la is double lad) s.Latitude = lad;
-                if (d.TryGetValue("lon", out var lo) && lo is double lod) s.Longitude = lod;
-                if (d.TryGetValue("weather", out var we) && we is bool web) s.WeatherOn = web;
-                if (d.TryGetValue("hotDay", out var hd) && hd is double hdd) s.HotDay = hdd;
-                s.ListFolder = S("listFolder", "");
-                if (d.TryGetValue("updateCheck", out var uc) && uc is bool ucb) s.UpdateCheck = ucb;
-                s.UpdateChecked = S("updateChecked", "");
-                s.SkipVersion = S("skipVersion", "");
-                if (d.TryGetValue("importedLists", out var il) && il is List<object> ill) s.ImportedLists = ill.Select(x => Convert.ToString(x)).ToList();
-                s.MapImage = S("mapImage", "");
-                if (d.TryGetValue("maps", out var mp) && mp is List<object> mpl)
-                    s.Maps = mpl.OfType<Dictionary<string, object>>().Select(GardenMap.FromJson).Where(x => x.Id != "").ToList();
-                if (d.TryGetValue("pinScale", out var ps) && ps is double psd) s.PinScale = psd;
-                if (d.TryGetValue("sites", out var st) && st is List<object> sl)
-                    s.Sites = sl.OfType<Dictionary<string, object>>()
-                        .Select(x => new RefSite(x.TryGetValue("name", out var n) ? Convert.ToString(n) : "", x.TryGetValue("url", out var u) ? Convert.ToString(u) : ""))
-                        .Where(x => x.Name != "" && x.Url != "").ToList();
+                var l = ReadDict(LocalPath);
+                if (l != null) { try { Read(s, l.Where(kv => LocalKeys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value)); } catch { } }
             }
-            catch { }
             return s;
+        }
+
+        void Remember(Dictionary<string, object> shared)
+        {
+            basis = shared.Where(kv => !Store.IsShared || !LocalKeys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => Json.Serialize(kv.Value));
+            stamp = Stamp(FilePath);
+        }
+
+        /// <summary>ある項目だけを読む（ない項目はそのまま）</summary>
+        static void Read(Settings s, Dictionary<string, object> d)
+        {
+            string S(string k) => d.TryGetValue(k, out var v) && v is string str ? str : null;
+            double? N(string k) => d.TryGetValue(k, out var v) && v is double x ? x : (double?)null;
+            bool? B(string k) => d.TryGetValue(k, out var v) && v is bool b ? b : (bool?)null;
+            List<object> L(string k) => d.TryGetValue(k, out var v) ? v as List<object> : null;
+            s.Theme = S("theme") ?? s.Theme;
+            s.CardSize = (int)(N("cardSize") ?? s.CardSize);
+            s.Sort = S("sort") ?? s.Sort;
+            s.WinterMin = N("winterMin") ?? s.WinterMin;
+            var gl = L("genres");
+            if (gl != null && gl.Count > 0) s.Genres = gl.Select(x => Convert.ToString(x)).Where(x => x != "").ToList();
+            s.X = (int)(N("x") ?? s.X); s.Y = (int)(N("y") ?? s.Y); s.W = (int)(N("w") ?? s.W); s.H = (int)(N("h") ?? s.H);
+            s.Split1 = (int)(N("split1") ?? s.Split1); s.Split2 = (int)(N("split2") ?? s.Split2);
+            s.Maximized = B("maximized") ?? s.Maximized;
+            s.GalleryByMonth = B("galleryByMonth") ?? s.GalleryByMonth;
+            s.PlaceName = S("placeName") ?? s.PlaceName;
+            if (d.ContainsKey("lat")) s.Latitude = N("lat") ?? double.NaN;
+            if (d.ContainsKey("lon")) s.Longitude = N("lon") ?? double.NaN;
+            s.WeatherOn = B("weather") ?? s.WeatherOn;
+            s.HotDay = N("hotDay") ?? s.HotDay;
+            s.ListFolder = S("listFolder") ?? s.ListFolder;
+            s.UpdateCheck = B("updateCheck") ?? s.UpdateCheck;
+            s.UpdateChecked = S("updateChecked") ?? s.UpdateChecked;
+            s.SkipVersion = S("skipVersion") ?? s.SkipVersion;
+            var il = L("importedLists");
+            if (il != null) s.ImportedLists = il.Select(x => Convert.ToString(x)).ToList();
+            s.MapImage = S("mapImage") ?? s.MapImage;
+            var mpl = L("maps");
+            if (mpl != null) s.Maps = mpl.OfType<Dictionary<string, object>>().Select(GardenMap.FromJson).Where(x => x.Id != "").ToList();
+            s.PinScale = N("pinScale") ?? s.PinScale;
+            var sl = L("sites");
+            if (sl != null)
+                s.Sites = sl.OfType<Dictionary<string, object>>()
+                    .Select(x => new RefSite(x.TryGetValue("name", out var n) ? Convert.ToString(n) : "", x.TryGetValue("url", out var u) ? Convert.ToString(u) : ""))
+                    .Where(x => x.Name != "" && x.Url != "").ToList();
+        }
+
+        Dictionary<string, object> ToDict() => new Dictionary<string, object>
+        {
+            ["theme"] = Theme, ["cardSize"] = (double)CardSize, ["sort"] = Sort, ["winterMin"] = WinterMin,
+            ["genres"] = Genres.Cast<object>().ToList(),
+            ["x"] = (double)X, ["y"] = (double)Y, ["w"] = (double)W, ["h"] = (double)H,
+            ["split1"] = (double)Split1, ["split2"] = (double)Split2, ["maximized"] = Maximized,
+            ["galleryByMonth"] = GalleryByMonth,
+            ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
+            ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
+            ["updateCheck"] = UpdateCheck, ["updateChecked"] = UpdateChecked, ["skipVersion"] = SkipVersion,
+            ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
+            ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
+            ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
+        };
+
+        /// <summary>
+        /// ほかの PC で設定が書き換わっていたら、この PC で変えていない項目はそちらに合わせる。
+        /// 変わったら true（保存はしない）
+        /// </summary>
+        public bool Sync()
+        {
+            if (Stamp(FilePath) == stamp) return false;
+            var disk = ReadDict(FilePath);
+            if (disk == null) return false;
+            var mine = ToDict();
+            var take = new Dictionary<string, object>();
+            foreach (var kv in disk)
+            {
+                if (Store.IsShared && LocalKeys.Contains(kv.Key)) continue;
+                var now = mine.TryGetValue(kv.Key, out var mv) ? Json.Serialize(mv) : null;
+                var before = basis.TryGetValue(kv.Key, out var b) ? b : null;
+                if (now == before && Json.Serialize(kv.Value) != now) take[kv.Key] = kv.Value;   // ここでは変えていない → ほかの PC の値
+            }
+            // この PC で変えた項目は控えに残さない（次の保存で書く）
+            var changedHere = mine.Where(kv => (basis.TryGetValue(kv.Key, out var b) ? b : null) != Json.Serialize(kv.Value)).Select(kv => kv.Key).ToList();
+            if (take.Count > 0) Read(this, take);
+            Remember(disk);
+            foreach (var k in changedHere) basis.Remove(k);
+            return take.Count > 0;
         }
 
         public void Save()
@@ -399,27 +629,29 @@ namespace GardenZukan
             try
             {
                 Directory.CreateDirectory(Store.Dir);
-                var d = new Dictionary<string, object>
+                Sync();   // ほかの PC の変更を消さない
+                var d = ToDict();
+                if (Store.IsShared)
                 {
-                    ["theme"] = Theme, ["cardSize"] = (double)CardSize, ["sort"] = Sort, ["winterMin"] = WinterMin,
-                    ["genres"] = Genres.Cast<object>().ToList(),
-                    ["x"] = (double)X, ["y"] = (double)Y, ["w"] = (double)W, ["h"] = (double)H,
-                    ["split1"] = (double)Split1, ["split2"] = (double)Split2, ["maximized"] = Maximized,
-                    ["galleryByMonth"] = GalleryByMonth,
-                    ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
-                    ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
-                    ["updateCheck"] = UpdateCheck, ["updateChecked"] = UpdateChecked, ["skipVersion"] = SkipVersion,
-                    ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
-                    ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
-                    ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
-                };
-                File.WriteAllText(FilePath, Json.Serialize(d), new UTF8Encoding(false));
+                    var local = d.Where(kv => LocalKeys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+                    Directory.CreateDirectory(Store.LocalDir);
+                    File.WriteAllText(LocalPath, Json.Serialize(local), new UTF8Encoding(false));
+                    // 共有の設定は、変わったときだけ書く（窓の位置だけ変えたときに、ほかの PC と書き合わない）
+                    var shared = d.Where(kv => !LocalKeys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+                    if (shared.All(kv => basis.TryGetValue(kv.Key, out var b) && b == Json.Serialize(kv.Value)) && File.Exists(FilePath)) return;
+                    d = shared;
+                }
+                else if (File.Exists(LocalPath)) File.Delete(LocalPath);   // 全部 settings.json に書くので、古い控えは消す
+                var tmp = FilePath + ".tmp";
+                File.WriteAllText(tmp, Json.Serialize(d), new UTF8Encoding(false));
+                if (File.Exists(FilePath)) File.Delete(FilePath);
+                File.Move(tmp, FilePath);
+                Remember(d);
             }
             catch { }
         }
     }
 
-    /// <summary>詳細画面から調べに行くサイト。URL の {q} などを植物の名前に置き換える</summary>
     /// <summary>庭マップ 1 枚（名前は自由: 南側・西側・玄関など）</summary>
     public class GardenMap
     {
@@ -460,6 +692,7 @@ namespace GardenZukan
         }
     }
 
+    /// <summary>詳細画面から調べに行くサイト。URL の {q} などを植物の名前に置き換える</summary>
     public class RefSite
     {
         public string Name, Url;

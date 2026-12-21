@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Drawing;
 using System.Linq;
@@ -183,14 +184,23 @@ namespace GardenZukan
             p.Controls.Add(n3);
 
             p.Controls.Add(Ui.Heading("データ"));
+            var where = Ui.Note((Store.IsShared ? "共有フォルダを使っています（複数の PC で同じデータ）:\n" : "この PC に保存しています:\n") + Store.Dir);
+            where.ForeColor = Store.IsShared ? Theme.P.Accent : Theme.P.Sub;
+            where.MaximumSize = new Size(520, 0);
+            p.Controls.Add(where);
             var dataRow = new FlowLayoutPanel { AutoSize = true };
             var open = new Button { Text = "データのフォルダを開く", AutoSize = true };
             open.Click += (s, e) => { System.IO.Directory.CreateDirectory(Store.Dir); Ui.OpenUrl(Store.Dir); };
-            dataRow.Controls.Add(open);
+            var share = new Button { Text = Store.IsShared ? "共有フォルダを変える…" : "共有フォルダを選ぶ（複数の PC で使う）…", AutoSize = true };
+            share.Click += (s, e) => ChooseShared();
+            var local = new Button { Text = "この PC だけで使う…", AutoSize = true, Visible = Store.IsShared };
+            local.Click += (s, e) => BackToLocal();
+            dataRow.Controls.AddRange(new Control[] { open, share, local });
             p.Controls.Add(dataRow);
-            var n2 = Ui.Note("植物の一覧（plants.json）と写真（photos フォルダ）を保存しています。このフォルダごとコピーすれば控えになります。\n" +
-                "exe と同じ場所に「data」フォルダを作ると、そちらに保存します（USB メモリなどで持ち運ぶとき）。");
-            n2.MaximumSize = new Size(500, 0);
+            var n2 = Ui.Note("植物の一覧（plants.json）・写真（photos フォルダ）・設定を保存しています。このフォルダごとコピーすれば控えになります。\n" +
+                "複数の PC で使うときは、OneDrive・Google ドライブ・Dropbox などの同期フォルダを「共有フォルダ」に選び、ほかの PC でも同じフォルダを選んでください。" +
+                "2 台で同時に使っても、植物ごと・設定の項目ごとにまとめて保存するので、相手の変更を消しません。窓の位置・テーマ・カードの大きさ・リストのフォルダは PC ごとです。");
+            n2.MaximumSize = new Size(520, 0);
             p.Controls.Add(n2);
 
             var ok = Ui.Button("保存", true);
@@ -216,6 +226,47 @@ namespace GardenZukan
             };
             Controls.Add(p);
             Controls.Add(Ui.ButtonRow(cancel, ok));
+        }
+
+        /// <summary>データの場所を変えるとき: 新しい場所（"" ならこの PC）。null なら変えない</summary>
+        public string NewDataFolder { get; private set; }
+        /// <summary>今のデータを新しい場所へコピーする</summary>
+        public bool CopyData { get; private set; }
+
+        Button OkButton => Controls.OfType<FlowLayoutPanel>().SelectMany(f => f.Controls.OfType<Button>()).FirstOrDefault(b => b.Text == "保存");
+
+        void ChooseShared()
+        {
+            using (var d = new FolderBrowserDialog { Description = "共有フォルダを選んでください（OneDrive・Google ドライブなどの同期フォルダの中に「ガーデニング図鑑」などのフォルダを作ると分かりやすいです）", ShowNewFolderButton = true })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                var folder = d.SelectedPath;
+                if (Store.SamePath(folder, Store.Dir)) return;
+                if (Store.SamePath(folder, Store.LocalDir)) { BackToLocal(); return; }
+                var n = Store.CountIn(folder);
+                string msg;
+                if (n >= 0)
+                    msg = "このフォルダには、植物 " + n + " 種類のデータがあります（ほかの PC で作ったデータ）。\nこのデータを使いますか？\n\n" +
+                        "この PC の今のデータは消さずに残しておきます（「この PC だけで使う」で戻せます）。";
+                else
+                    msg = "この PC のデータ（植物・写真・設定）を、このフォルダにコピーして使います。\n" + folder + "\n\n" +
+                        "ほかの PC では、設定でこのフォルダを選ぶと同じデータを使えます。";
+                if (MessageBox.Show(this, msg + "\n\nアプリは起動し直します。", "共有フォルダ", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                NewDataFolder = folder;
+                CopyData = n < 0;
+                OkButton?.PerformClick();
+            }
+        }
+
+        void BackToLocal()
+        {
+            var r = MessageBox.Show(this, "共有フォルダをやめて、この PC だけで使います。\n\n" +
+                "はい: 共有フォルダの今のデータを、この PC にコピーして使う\nいいえ: この PC に前から残っているデータに戻す\n\n共有フォルダのデータは消しません。アプリは起動し直します。",
+                "この PC だけで使う", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (r == DialogResult.Cancel) return;
+            NewDataFolder = "";
+            CopyData = r == DialogResult.Yes;
+            OkButton?.PerformClick();
         }
 
         public readonly System.Collections.Generic.List<(string from, string to)> Renames = new System.Collections.Generic.List<(string from, string to)>();

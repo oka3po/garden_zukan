@@ -49,12 +49,14 @@ namespace GardenZukan
         /// 縮小した画像（一覧用）。データのフォルダの中の画像は、縮小したものを cache/thumbs に保存して次から使う
         /// （スマホの大きな写真を毎回読み直さないので速い）
         /// </summary>
+        static bool Under(string path, string dir) => Path.GetFullPath(path).StartsWith(Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase);
+
         public static Bitmap Thumb(string path, int max)
         {
             string cached = null;
             try
             {
-                if (path != null && Path.GetFullPath(path).StartsWith(Path.GetFullPath(Store.Dir), StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                if (path != null && (Under(path, Store.Dir) || Under(path, Store.CacheDir)) && File.Exists(path))
                 {
                     var fi = new FileInfo(path);
                     cached = Path.Combine(Store.CacheDir, "thumbs", Hash(fi.FullName.ToLowerInvariant() + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks) + "_" + max + ".jpg");

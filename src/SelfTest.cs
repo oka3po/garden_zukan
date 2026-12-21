@@ -225,6 +225,48 @@ namespace GardenZukan
             Eq("保存: 古いデータは育てている", true, Plant.FromJson(new Dictionary<string, object> { ["name"] = "x" }).Alive);
             Eq("記録: 何日前", "3 日前", CareLog.Ago(DateTime.Today.AddDays(-3)));
 
+            // 複数の PC で共有: 植物ごとにまとめる
+            {
+                Plant P(string id, string name) => new Plant { Id = id, Name = name, Added = new DateTime(2026, 1, 1) };
+                string J(Plant p) => Json.Serialize(p.ToJson());
+                var sb1 = P("1", "バラ"); var sb2 = P("2", "アジサイ"); var sb3 = P("3", "ミモザ"); var sb4 = P("4", "ユーカリ");
+                var basis = new[] { sb1, sb2, sb3, sb4 }.ToDictionary(x => x.Id, J);
+                // この PC: 1 を変えた・3 を消した・5 を足した
+                var here = new List<Plant> { P("1", "バラ（ここで変更）"), P("2", "アジサイ"), P("4", "ユーカリ"), P("5", "レモン") };
+                // ほかの PC: 2 を変えた・4 を消した・6 を足した・1 も変えた（ぶつかる → この PC が勝つ）
+                var there = new List<Plant> { P("1", "バラ（あちらで変更）"), P("2", "アジサイ（あちらで変更）"), P("3", "ミモザ"), P("6", "オリーブ") };
+                var merged = Store.Merge(basis, here, there);
+                Eq("共有: まとめた結果", "1:バラ（ここで変更）,2:アジサイ（あちらで変更）,6:オリーブ,5:レモン", string.Join(",", merged.Select(x => x.Id + ":" + x.Name)));
+                Eq("共有: 変わっていない植物は今のものを使い続ける", true, ReferenceEquals(Store.Merge(basis, here, new List<Plant> { P("2", "アジサイ") }).First(x => x.Id == "2"), here[1]));
+            }
+
+            // 複数の PC で共有: 設定は項目ごとにまとめる（2 台が同じフォルダを使う）
+            {
+                var dirBefore = Store.Dir; var localBefore = Store.LocalDir;
+                var shareTmp = Path.Combine(Path.GetTempPath(), "gz-share-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                try
+                {
+                    Store.Dir = Path.Combine(shareTmp, "shared"); Store.LocalDir = Path.Combine(shareTmp, "pcA");
+                    Directory.CreateDirectory(Store.Dir);
+                    var first = new Settings { PlaceName = "八王子" }; first.Save();
+                    var setA = Settings.Load();
+                    var sb1 = Settings.Load();
+                    setA.Maps.Add(GardenMap.New("南側")); setA.Save();          // PC A: マップを足す
+                    System.Threading.Thread.Sleep(20);
+                    sb1.PlaceName = "町田"; sb1.W = 1500; sb1.Save();          // PC B: 場所を変える（A のマップを消さない）
+                    var setC = Settings.Load();
+                    Eq("共有設定: 両方の変更が残る", "町田/南側", setC.PlaceName + "/" + string.Join(",", setC.Maps.Select(x => x.Name)));
+                    Eq("共有設定: B にもマップが入る", "南側", string.Join(",", sb1.Maps.Select(x => x.Name)));
+                    Eq("共有設定: 窓の大きさは共有しない", false, File.ReadAllText(Path.Combine(Store.Dir, "settings.json")).Contains("\"w\""));
+                    Eq("共有設定: 窓の大きさはこの PC に", 1500, setC.W);
+                }
+                finally
+                {
+                    Store.Dir = dirBefore; Store.LocalDir = localBefore;
+                    try { Directory.Delete(shareTmp, true); } catch { }
+                }
+            }
+
             // アプリの更新
             Eq("更新: タグを読む", "1.2.3", Updater.Text(Updater.ParseTag("v1.2.3")));
             Eq("更新: 2 桁のタグ", "1.2.0", Updater.Text(Updater.ParseTag("v1.2")));
