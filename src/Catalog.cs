@@ -27,6 +27,16 @@ namespace GardenZukan
             public string Planting, Water, Fertilizer, Pruning, Pests;
         }
 
+        /// <summary>作業カレンダーの 1 行（対象はジャンル名か図鑑のキー）</summary>
+        public class CareTask
+        {
+            public string Target, Kind, Text;
+            public int[] Months = new int[0];
+            public bool InFlower;      // 花の時期に合わせる（月の欄が「花」）
+            public bool ByGenre;       // ジャンルの作業
+        }
+
+        public static readonly List<CareTask> Tasks = new List<CareTask>();
         public static readonly List<Entry> Entries = new List<Entry>();
         public static readonly Dictionary<string, GenreCare> Care = new Dictionary<string, GenreCare>();
         static readonly Dictionary<string, Entry> byKey = new Dictionary<string, Entry>();
@@ -49,6 +59,18 @@ namespace GardenZukan
                 var line = raw.TrimEnd('\r');
                 if (line.Length == 0 || line[0] == '#') continue;
                 var f = line.Split('|');
+                if (line[0] == '!')
+                {
+                    if (f.Length < 4) continue;
+                    var target = f[0].Substring(1);
+                    Tasks.Add(new CareTask
+                    {
+                        Target = target, Kind = f[2], Text = f[3], InFlower = f[1].Trim() == "花",
+                        Months = f[1].Split(',').Select(x => int.TryParse(x.Trim(), out var m) ? m : 0).Where(m => m >= 1 && m <= 12).ToArray(),
+                        ByGenre = Care.ContainsKey(target),
+                    });
+                    continue;
+                }
                 if (line[0] == '@')
                 {
                     if (f.Length < 6) continue;

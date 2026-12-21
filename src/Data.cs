@@ -23,6 +23,63 @@ namespace GardenZukan
         public double? ColdOverride;      // null なら図鑑の値
         public DateTime Added = DateTime.Now;
 
+        // 状態（"" = 育てている / 枯れた / 手放した）
+        public string Status = "", StatusDate = "", StatusNote = "";
+        public List<Purchase> Purchases = new List<Purchase>();   // もう一度買った記録（最初の 1 回は PurchasedOn・Shop など）
+        public List<string> BloomPhotos = new List<string>();     // 「開花」の印を付けた写真
+        public List<string> Blooms = new List<string>();          // 咲いた日（yyyy-MM-dd）
+        public List<CareLog> Logs = new List<CareLog>();          // 水やり・肥料などの記録
+        public double MapX = -1, MapY = -1;                       // 庭マップの位置（0〜1。-1 なら置いていない）
+
+        public const string Growing = "", Dead = "枯れた", GaveAway = "手放した";
+        public static readonly string[] Statuses = { "育てている", Dead, GaveAway };
+        public bool Alive => string.IsNullOrEmpty(Status);
+        public string StatusText => Alive ? "育てている" : Status;
+        public bool OnMap => MapX >= 0 && MapY >= 0;
+
+        /// <summary>買った回数（最初の 1 回 + もう一度買った記録）</summary>
+        public int PurchaseCount => 1 + Purchases.Count;
+
+        /// <summary>購入の記録すべて（古い順）</summary>
+        public List<Purchase> AllPurchases()
+        {
+            var list = new List<Purchase> { new Purchase { Date = PurchasedOn, Shop = Shop, Price = Price, Url = Url } };
+            list.AddRange(Purchases);
+            return list.OrderBy(x => x.Date == "" ? "9999" : x.Date).ToList();
+        }
+
+        /// <summary>自分の庭で咲いた日（記録した日と、開花の写真の撮影日）</summary>
+        public List<DateTime> BloomDates()
+        {
+            var list = new List<DateTime>();
+            foreach (var b in Blooms)
+                if (DateTime.TryParseExact(b, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) list.Add(d);
+            foreach (var ph in BloomPhotos.Where(Photos.Contains))
+            {
+                var d = Store.PhotoDate(ph);
+                if (d != DateTime.MinValue) list.Add(d.Date);
+            }
+            return list.Distinct().OrderBy(d => d).ToList();
+        }
+
+        public int[] MyBloomMonths() => BloomDates().Select(d => d.Month).Distinct().OrderBy(m => m).ToArray();
+
+        /// <summary>種類ごとの最後の記録（なければ null）</summary>
+        public CareLog LastLog(string kind) => Logs.Where(l => l.Kind == kind).OrderByDescending(l => l.Date).FirstOrDefault();
+
+        public void AddLog(string kind, DateTime date, string note = "")
+        {
+            Logs.Add(new CareLog { Date = date.ToString("yyyy-MM-dd"), Kind = kind, Note = note ?? "" });
+        }
+
+        /// <summary>なくなった写真の印などを片付ける</summary>
+        public void Tidy()
+        {
+            BloomPhotos.RemoveAll(x => !Photos.Contains(x));
+            BloomPhotos = BloomPhotos.Distinct().ToList();
+            Blooms = Blooms.Distinct().OrderBy(x => x).ToList();
+        }
+
         public string DisplayName => string.IsNullOrEmpty(Cultivar) ? Name : Name + "「" + Cultivar + "」";
 
         Catalog.Entry entry; string entryFor;
@@ -55,7 +112,21 @@ namespace GardenZukan
             ["photos"] = Photos.Cast<object>().ToList(),
             ["heat"] = (double)HeatOverride, ["cold"] = ColdOverride.HasValue ? (object)ColdOverride.Value : null,
             ["added"] = Added.ToString("o", CultureInfo.InvariantCulture),
+            ["status"] = Status, ["statusDate"] = StatusDate, ["statusNote"] = StatusNote,
+            ["purchases"] = Purchases.Select(x => (object)x.ToJson()).ToList(),
+            ["bloomPhotos"] = BloomPhotos.Cast<object>().ToList(),
+            ["blooms"] = Blooms.Cast<object>().ToList(),
+            ["logs"] = Logs.Select(x => (object)x.ToJson()).ToList(),
+            ["mapX"] = MapX, ["mapY"] = MapY,
         };
+
+        static List<string> Strings(Dictionary<string, object> d, string k) =>
+            d.TryGetValue(k, out var v) && v is List<object> l ? l.Select(x => Convert.ToString(x, CultureInfo.InvariantCulture)).Where(x => !string.IsNullOrEmpty(x)).ToList() : new List<string>();
+
+        static IEnumerable<Dictionary<string, object>> Objects(Dictionary<string, object> d, string k) =>
+            d.TryGetValue(k, out var v) && v is List<object> l ? l.OfType<Dictionary<string, object>>() : Enumerable.Empty<Dictionary<string, object>>();
+
+        internal static string Str(Dictionary<string, object> d, string k) => d.TryGetValue(k, out var v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : "";
 
         public static Plant FromJson(Dictionary<string, object> d)
         {
@@ -65,13 +136,65 @@ namespace GardenZukan
                 Id = S("id"), Name = S("name"), Cultivar = S("cultivar"), Genre = S("genre"), CatalogKey = S("catalog"),
                 Source = S("source"), SourceDetail = S("sourceDetail"), Shop = S("shop"), Url = S("url"),
                 PurchasedOn = S("purchased"), Price = S("price"), Location = S("location"), Note = S("note"),
+                Status = S("status"), StatusDate = S("statusDate"), StatusNote = S("statusNote"),
             };
+            if (p.Status == "育てている") p.Status = "";
+            p.Purchases = Objects(d, "purchases").Select(Purchase.FromJson).ToList();
+            p.BloomPhotos = Strings(d, "bloomPhotos");
+            p.Blooms = Strings(d, "blooms");
+            p.Logs = Objects(d, "logs").Select(CareLog.FromJson).Where(x => x.Date != "").ToList();
+            if (d.TryGetValue("mapX", out var mx) && mx is double mxd) p.MapX = mxd;
+            if (d.TryGetValue("mapY", out var my) && my is double myd) p.MapY = myd;
             if (p.Id == "") p.Id = Guid.NewGuid().ToString("N");
             if (d.TryGetValue("photos", out var ph) && ph is List<object> l) p.Photos = l.Select(x => Convert.ToString(x)).Where(x => !string.IsNullOrEmpty(x)).ToList();
             if (d.TryGetValue("heat", out var h) && h is double hd) p.HeatOverride = (int)hd;
             if (d.TryGetValue("cold", out var c) && c is double cd) p.ColdOverride = cd;
             if (DateTime.TryParse(S("added"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var a)) p.Added = a;
             return p;
+        }
+    }
+
+    /// <summary>購入の記録 1 回分</summary>
+    public class Purchase
+    {
+        public string Date = "", Shop = "", Price = "", Url = "", Note = "";
+
+        public Dictionary<string, object> ToJson() => new Dictionary<string, object> { ["date"] = Date, ["shop"] = Shop, ["price"] = Price, ["url"] = Url, ["note"] = Note };
+
+        public static Purchase FromJson(Dictionary<string, object> d) => new Purchase
+        {
+            Date = Plant.Str(d, "date"), Shop = Plant.Str(d, "shop"), Price = Plant.Str(d, "price"), Url = Plant.Str(d, "url"), Note = Plant.Str(d, "note"),
+        };
+
+        /// <summary>同じ買い物か（日付とお店が同じ）</summary>
+        public bool Same(string date, string shop) => Date == (date ?? "") && Catalog.Normalize(Shop) == Catalog.Normalize(shop ?? "");
+
+        public override string ToString() => string.Join("  ", new[] { Date == "" ? "日付なし" : Date, Shop, Price }.Where(x => !string.IsNullOrEmpty(x)));
+    }
+
+    /// <summary>水やり・肥料などの記録 1 件</summary>
+    public class CareLog
+    {
+        public string Date = "", Kind = "", Note = "";
+
+        public static readonly string[] Kinds = { "水やり", "肥料", "剪定", "花がら摘み", "植え替え", "誘引", "消毒", "防寒", "夏の対策", "掘り上げ", "収穫", "その他" };
+
+        public DateTime When => DateTime.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : DateTime.MinValue;
+
+        public Dictionary<string, object> ToJson() => new Dictionary<string, object> { ["date"] = Date, ["kind"] = Kind, ["note"] = Note };
+
+        public static CareLog FromJson(Dictionary<string, object> d) => new CareLog { Date = Plant.Str(d, "date"), Kind = Plant.Str(d, "kind"), Note = Plant.Str(d, "note") };
+
+        /// <summary>「今日」「3 日前」など</summary>
+        public static string Ago(DateTime d)
+        {
+            if (d == DateTime.MinValue) return "";
+            var days = (DateTime.Today - d.Date).Days;
+            if (days == 0) return "今日";
+            if (days == 1) return "昨日";
+            if (days < 0) return (-days) + " 日後";
+            if (days < 60) return days + " 日前";
+            return d.ToString("yyyy/M/d");
         }
     }
 
@@ -115,7 +238,8 @@ namespace GardenZukan
         public static void Save(List<Plant> plants)
         {
             Directory.CreateDirectory(Dir);
-            var root = new Dictionary<string, object> { ["version"] = 1.0, ["plants"] = plants.Select(p => (object)p.ToJson()).ToList() };
+            foreach (var p in plants) p.Tidy();
+            var root = new Dictionary<string, object> { ["version"] = 2.0, ["plants"] = plants.Select(p => (object)p.ToJson()).ToList() };
             var tmp = DataFile + ".tmp";
             File.WriteAllText(tmp, Json.Serialize(root), new UTF8Encoding(false));
             if (File.Exists(DataFile))
@@ -205,6 +329,16 @@ namespace GardenZukan
         public bool Maximized;
         public bool GalleryByMonth = true;  // ギャラリーの写真を撮影年月ごとに分ける
         public List<RefSite> Sites = RefSite.Defaults();
+        public string PlaceName = "";      // 天気予報の場所
+        public double Latitude = double.NaN, Longitude = double.NaN;
+        public bool WeatherOn = true;
+        public double HotDay = 35;         // この最高気温を超える日は、暑さに弱い植物に印を付ける
+        public string ListFolder = "";     // 購入リストを置くフォルダ（新しいリストがあれば起動時に取り込む）
+        public List<string> ImportedLists = new List<string>();   // 取り込んだリスト（ファイル名と更新日時）
+        public string MapImage = "";       // 庭マップの画像（データのフォルダの中のファイル名）
+        public double PinScale = 1;
+
+        public bool HasPlace => !double.IsNaN(Latitude) && !double.IsNaN(Longitude);
 
         public static readonly string[] DefaultGenres =
             { "樹木", "果樹", "バラ", "クレマチス", "オージープランツ", "宿根草", "一年草", "球根", "多肉・サボテン", "観葉植物", "ハーブ・野菜", "グラス・シダ", "つる植物", "その他" };
@@ -229,6 +363,15 @@ namespace GardenZukan
                 s.Split1 = I("split1", s.Split1); s.Split2 = I("split2", s.Split2);
                 s.Maximized = d.TryGetValue("maximized", out var m) && m is bool mb && mb;
                 if (d.TryGetValue("galleryByMonth", out var gm) && gm is bool gmb) s.GalleryByMonth = gmb;
+                s.PlaceName = S("placeName", "");
+                if (d.TryGetValue("lat", out var la) && la is double lad) s.Latitude = lad;
+                if (d.TryGetValue("lon", out var lo) && lo is double lod) s.Longitude = lod;
+                if (d.TryGetValue("weather", out var we) && we is bool web) s.WeatherOn = web;
+                if (d.TryGetValue("hotDay", out var hd) && hd is double hdd) s.HotDay = hdd;
+                s.ListFolder = S("listFolder", "");
+                if (d.TryGetValue("importedLists", out var il) && il is List<object> ill) s.ImportedLists = ill.Select(x => Convert.ToString(x)).ToList();
+                s.MapImage = S("mapImage", "");
+                if (d.TryGetValue("pinScale", out var ps) && ps is double psd) s.PinScale = psd;
                 if (d.TryGetValue("sites", out var st) && st is List<object> sl)
                     s.Sites = sl.OfType<Dictionary<string, object>>()
                         .Select(x => new RefSite(x.TryGetValue("name", out var n) ? Convert.ToString(n) : "", x.TryGetValue("url", out var u) ? Convert.ToString(u) : ""))
@@ -250,6 +393,9 @@ namespace GardenZukan
                     ["x"] = (double)X, ["y"] = (double)Y, ["w"] = (double)W, ["h"] = (double)H,
                     ["split1"] = (double)Split1, ["split2"] = (double)Split2, ["maximized"] = Maximized,
                     ["galleryByMonth"] = GalleryByMonth,
+                    ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
+                    ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
+                    ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
                     ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
                 };
                 File.WriteAllText(FilePath, Json.Serialize(d), new UTF8Encoding(false));

@@ -16,13 +16,16 @@ namespace GardenZukan
         readonly List<Candidate> items;
         readonly DataGridView grid;
         readonly Label lblCount;
-        readonly HashSet<string> existing;
+        readonly List<Plant> owned;
+        readonly CheckBox chkPurchase;
         public List<Candidate> Result = new List<Candidate>();
+        /// <summary>登録済みの植物は、新しく登録せず「購入の記録」に入れる</summary>
+        public bool AsPurchase => chkPurchase.Checked;
 
         public CandidateForm(List<Candidate> items, Settings settings, IEnumerable<Plant> owned, string title)
         {
             this.items = items;
-            existing = new HashSet<string>(owned.Select(p => Catalog.Normalize(p.Name + p.Cultivar)));
+            this.owned = owned.ToList();
             Ui.Setup(this, title, new Size(1080, 640));
             var head = new Label
             {
@@ -48,8 +51,9 @@ namespace GardenZukan
             foreach (var c in items)
             {
                 var genre = settings.Genres.Contains(c.Genre) ? c.Genre : settings.Genres.Last();
-                var dup = existing.Contains(Catalog.Normalize(c.Name + c.Cultivar));
-                var i = grid.Rows.Add(c.Checked && !dup, c.Name, c.Cultivar, genre, "", c.Original, string.Join(" ", new[] { c.Shop, c.Date }.Where(x => x != "")));
+                var have = Dupes.Find(this.owned, c.Name, c.Cultivar);
+                var same = have != null && Dupes.HasPurchase(have, c.Date, c.Shop);
+                var i = grid.Rows.Add(c.Checked && !same, c.Name, c.Cultivar, genre, "", c.Original, string.Join(" ", new[] { c.Shop, c.Date }.Where(x => x != "")));
                 grid.Rows[i].Tag = c;
                 UpdateEntry(grid.Rows[i]);
             }
@@ -71,7 +75,8 @@ namespace GardenZukan
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var left = new FlowLayoutPanel { AutoSize = true, Padding = new Padding(8, 8, 0, 8) };
-            left.Controls.AddRange(new Control[] { all, none, lblCount });
+            chkPurchase = new CheckBox { Text = "登録済みの植物は「購入の記録」に入れる（2 つ目を作らない）", AutoSize = true, Checked = true, Margin = new Padding(14, 9, 3, 3) };
+            left.Controls.AddRange(new Control[] { all, none, lblCount, chkPurchase });
             bottom.Controls.Add(left, 0, 0);
             bottom.Controls.Add(Ui.ButtonRow(cancel, ok), 1, 0);
             Controls.Add(grid);
@@ -84,9 +89,11 @@ namespace GardenZukan
         {
             var name = Convert.ToString(row.Cells["name"].Value) + " " + Convert.ToString(row.Cells["cultivar"].Value);
             var e = Catalog.Match(name);
-            var dup = existing.Contains(Catalog.Normalize(Convert.ToString(row.Cells["name"].Value) + Convert.ToString(row.Cells["cultivar"].Value)));
-            row.Cells["entry"].Value = (dup ? "【登録済み】" : "") + (e == null ? "（見つかりません）" : e.Name);
-            row.Cells["entry"].Style.ForeColor = dup ? Theme.P.Amber : e == null ? Theme.P.Dim : Theme.P.Accent;
+            var c = (Candidate)row.Tag;
+            var have = c == null ? null : Dupes.Find(owned, Convert.ToString(row.Cells["name"].Value), Convert.ToString(row.Cells["cultivar"].Value));
+            var same = have != null && Dupes.HasPurchase(have, c.Date, c.Shop);
+            row.Cells["entry"].Value = (same ? "【取り込み済み】" : have != null ? "【登録済み・" + (have.PurchaseCount + 1) + "回目の購入】" : "") + (e == null ? "（見つかりません）" : e.Name);
+            row.Cells["entry"].Style.ForeColor = have != null ? Theme.P.Amber : e == null ? Theme.P.Dim : Theme.P.Accent;
         }
 
         void SetAll(bool on)

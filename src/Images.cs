@@ -79,12 +79,20 @@ namespace GardenZukan
         }
 
         /// <summary>写真の撮影日（わからなければファイルの更新日）</summary>
+        static readonly bool onMono = Type.GetType("Mono.Runtime") != null;
+
+        /// <summary>EXIF を読むために開く（Windows では画素を読まない速い開き方。Mono はファイルから開く）</summary>
+        public static Image OpenForExif(string path)
+        {
+            if (onMono) return Image.FromFile(path);   // Mono はストリームから開くと EXIF が読めない
+            return Image.FromStream(new MemoryStream(File.ReadAllBytes(path)), false, false);
+        }
+
         public static DateTime TakenAt(string path)
         {
             try
             {
-                using (var fs = File.OpenRead(path))
-                using (var img = Image.FromStream(fs, false, false))
+                using (var img = OpenForExif(path))
                 {
                     foreach (var id in new[] { 0x9003, 0x0132 })
                         if (img.PropertyIdList.Contains(id))
@@ -362,7 +370,7 @@ namespace GardenZukan
             return wc;
         }
 
-        static string Get(string url) => Retry(() => { using (var wc = Client()) return wc.DownloadString(url); });
+        internal static string Get(string url) => Retry(() => { using (var wc = Client()) return wc.DownloadString(url); });
         static byte[] GetBytes(string url) => Retry(() => { using (var wc = Client()) return wc.DownloadData(url); });
 
         /// <summary>混み合っている（429・503）ときは少し待ってやり直す</summary>

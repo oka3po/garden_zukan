@@ -50,11 +50,15 @@ namespace GardenZukan
         readonly ToolTip tips = new ToolTip();
         readonly Timer searchTimer = new Timer { Interval = 250 };
         readonly Dictionary<string, Image> thumbCache = new Dictionary<string, Image>();   // 表紙の写真の縮小（キー: パス）
+        Weather.Forecast forecast;
+        readonly Timer weatherTimer = new Timer { Interval = 2 * 60 * 60 * 1000 };
+        CalendarForm calendarForm;
+        MapForm mapForm;
 
         static readonly string[] SortNames =
         {
             "名前順", "ジャンル順", "耐暑性が強い順", "耐暑性が弱い順", "耐寒性が強い順", "耐寒性が弱い順",
-            "花の時期が近い順", "登録が新しい順", "購入日が新しい順", "写真が多い順",
+            "花の時期が近い順", "登録が新しい順", "購入日が新しい順", "写真が多い順", "水やりが古い順", "購入回数が多い順", "場所順",
         };
 
         public MainForm(string[] files = null)
@@ -76,7 +80,11 @@ namespace GardenZukan
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
                 if (files != null && files.Length > 0) BeginInvoke((Action)(() => DropFiles(files.Where(File.Exists).ToArray(), null)));
+                else BeginInvoke((Action)(() => CheckListFolder(false)));
+                LoadWeather();
             };
+            weatherTimer.Tick += (s, e) => LoadWeather();
+            weatherTimer.Start();
             FormClosing += (s, e) => SaveWindow();
             KeyDown += OnKey;
             searchTimer.Tick += (s, e) => { searchTimer.Stop(); searchText = txtSearch.Text.Trim(); RefreshCards(); };
@@ -95,14 +103,20 @@ namespace GardenZukan
             var btnAdd = Ui.ToolButton("追加", "add");
             var btnImport = Ui.ToolButton("取り込み", "import");
             var btnPhoto = Ui.ToolButton("写真", "camera");
+            var btnCalendar = Ui.ToolButton("作業", "calendar");
+            var btnMap = Ui.ToolButton("庭マップ", "pin");
             var btnSettings = Ui.ToolButton("設定", "settings");
             var btnMore = Ui.ToolButton("", "more");
             tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・リストでまとめて追加");
             tips.SetToolTip(btnImport, "リスト（Claude が Gmail の購入履歴から作ったリストなど）・ブラウザのブックマーク・商品タグの写真から取り込みます");
             tips.SetToolTip(btnPhoto, "撮った写真を植物のギャラリーに入れます（選んでいる植物に追加・まとめて振り分け）");
-            tips.SetToolTip(btnSettings, "地域の最低気温・ジャンルなどの設定");
+            tips.SetToolTip(btnSettings, "地域の最低気温・天気予報の場所・ジャンルなどの設定");
+            tips.SetToolTip(btnCalendar, "作業カレンダー（今月やること。剪定・肥料・植え替えなど）");
+            tips.SetToolTip(btnMap, "庭の写真や見取り図に、植物のピンを置きます");
+            btnCalendar.Click += (s, e) => OpenCalendar();
+            btnMap.Click += (s, e) => OpenMap(current);
             tips.SetToolTip(btnMore, "書き出し・データのフォルダなど");
-            toolButtons = new[] { btnAdd, btnImport, btnPhoto, btnSettings, btnMore };
+            toolButtons = new[] { btnAdd, btnImport, btnPhoto, btnCalendar, btnMap, btnSettings, btnMore };
 
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
@@ -112,33 +126,39 @@ namespace GardenZukan
             importMenu.Items.Add("リストから（Claude が作ったリストなど）…", Theme.GlyphImage("list", 16, Theme.P.Sub), (s, e) => AddList());
             importMenu.Items.Add("ブラウザのブックマークから…", Theme.GlyphImage("bookmark", 16, Theme.P.Sub), (s, e) => ImportBookmarks());
             importMenu.Items.Add("商品タグの写真から…", Theme.GlyphImage("camera", 16, Theme.P.Sub), (s, e) => ImportTags(null, null));
+            importMenu.Items.Add(new ToolStripSeparator());
+            importMenu.Items.Add("リストのフォルダに新しいリストがないか確かめる", Theme.GlyphImage("folder", 16, Theme.P.Sub), (s, e) => CheckListFolder(true));
             btnImport.Click += (s, e) => importMenu.Show(btnImport, 0, btnImport.Height);
             var photoMenu = new ContextMenuStrip();
             photoMenu.Items.Add("選んでいる植物に写真を追加…", null, (s, e) => detail.AddPhotosDialog());
-            photoMenu.Items.Add("写真をまとめて植物に振り分ける…", null, (s, e) => ImportTags(null, current, sortPhotos: true));
+            photoMenu.Items.Add("写真をまとめて植物に振り分ける（名札を読む）…", null, (s, e) => ImportTags(null, current, sortPhotos: true));
+            photoMenu.Items.Add("写真フォルダから自動で振り分ける（撮影日・位置）…", null, (s, e) => SortPhotosByPlace());
             ((ToolStripMenuItem)photoMenu.Items.Add("クリップボードの画像を貼り付け", null, (s, e) => Paste())).ShortcutKeyDisplayString = "Ctrl+V";
             btnPhoto.Click += (s, e) =>
             {
-                photoMenu.Items[0].Enabled = photoMenu.Items[2].Enabled = current != null;
+                photoMenu.Items[0].Enabled = photoMenu.Items[3].Enabled = current != null;
                 photoMenu.Items[0].Text = current != null ? "「" + current.DisplayName + "」に写真を追加…" : "選んでいる植物に写真を追加…";
                 photoMenu.Show(btnPhoto, 0, btnPhoto.Height);
             };
             btnSettings.Click += (s, e) => OpenSettings();
             var moreMenu = new ContextMenuStrip();
+            moreMenu.Items.Add("スマホで見る HTML に書き出す…", null, (s, e) => ExportHtml());
             moreMenu.Items.Add("一覧を CSV に書き出す…", null, (s, e) => ExportCsv());
+            moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add("同じ植物（2 回買った植物）をまとめる…", null, (s, e) => MergeDupes());
             moreMenu.Items.Add("データのフォルダを開く", null, (s, e) => { Directory.CreateDirectory(Store.Dir); Ui.OpenUrl(Store.Dir); });
             moreMenu.Items.Add(new ToolStripSeparator());
             moreMenu.Items.Add("図鑑に載っている植物（" + Catalog.Entries.Count + " 種類）", null).Enabled = false;
             btnMore.Click += (s, e) => moreMenu.Show(btnMore, 0, btnMore.Height);
             foreach (var m in new[] { addMenu, importMenu, photoMenu, moreMenu }) Theme.Apply(m);
 
-            txtSearch = new TextBox { Width = 260, Margin = new Padding(16, 4, 10, 0), Font = Ui.F(10f) };
+            txtSearch = new TextBox { Width = 220, Margin = new Padding(16, 4, 10, 0), Font = Ui.F(10f) };
             Ui.SetCue(txtSearch, "植物名・品種・お店・メモを検索 (Ctrl+F)");
             txtSearch.TextChanged += (s, e) => { searchTimer.Stop(); searchTimer.Start(); };
             cmbSort = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, Margin = new Padding(0, 4, 0, 0) };
             cmbSort.Items.AddRange(SortNames);
             cmbSort.SelectedIndexChanged += (s, e) => { settings.Sort = (string)cmbSort.SelectedItem; RefreshCards(); };
-            flLeft.Controls.AddRange(new Control[] { btnAdd, btnImport, btnPhoto, btnSettings, btnMore, txtSearch,
+            flLeft.Controls.AddRange(new Control[] { btnAdd, btnImport, btnPhoto, btnCalendar, btnMap, btnSettings, btnMore, txtSearch,
                 new Label { Text = "並び順", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(0, 8, 6, 0) }, cmbSort });
             segSize = new Segmented { Items = new[] { "小", "中", "大" }, ToolTips = new[] { "カードを小さく", "カードを普通の大きさに", "カードを大きく" } };
             segSize.SelectedChanged += (s, e) => { cards.SizeIndex = segSize.Selected; settings.CardSize = segSize.Selected; };
@@ -152,14 +172,16 @@ namespace GardenZukan
             leftTabs = new FlatTabs { Dock = DockStyle.Fill, Style = FlatTabs.TabLayout.Sidebar, HeaderSize = 76 };
             Theme.SetRole(leftTabs, Role.Panel);
             AddNav("genre", "ジャンル", "tag");
+            AddNav("place", "場所", "pin");
             AddNav("cold", "耐寒性", "cold");
             AddNav("heat", "耐暑性", "hot");
             AddNav("month", "花の時期", "calendar");
+            AddNav("status", "状態", "check");
             AddNav("source", "取り込み元", "import");
             leftTabs.SelectedIndexChanged += (s, e) =>
             {
                 var kind = navLists.First(kv => kv.Value.Parent?.Parent == leftTabs.SelectedTab || kv.Value.Parent == leftTabs.SelectedTab).Key;
-                SelectNav(kind, NavValueOf(navLists[kind]));
+                SelectNav(kind, NavValueOf(navLists[kind]), true);
             };
 
             // 中央: 見出しとカード
@@ -206,6 +228,7 @@ namespace GardenZukan
             detail.Changed += p => { Save(); UpdateCard(p); RefreshNav(); };
             detail.EditRequested += EditPlant;
             detail.DeleteRequested += DeletePlant;
+            detail.ListChanged += p => RefreshAll();
 
             split2 = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2 };
             split2.Panel1.Controls.Add(center);
@@ -277,60 +300,99 @@ namespace GardenZukan
 
         // ------------------------------------------------------------ 左の一覧
 
+        IEnumerable<Plant> Living => plants.Where(p => p.Alive);
+
         List<(string value, string text, int count, Color color)> NavItems(string kind)
         {
             var P = Theme.P;
-            var list = new List<(string, string, int, Color)> { ("", "すべての植物", plants.Count, P.Accent) };
+            var live = Living.ToList();
+            var list = new List<(string, string, int, Color)>();
+            if (kind != "status") list.Add(("", "すべての植物", live.Count, P.Accent));
             switch (kind)
             {
                 case "genre":
-                    foreach (var g in settings.Genres) list.Add((g, g, plants.Count(p => p.Genre == g), Ui.GenreColor(g, settings.Genres)));
-                    foreach (var g in plants.Select(p => p.Genre).Distinct().Where(g => !settings.Genres.Contains(g)))
-                        list.Add((g, g == "" ? "（ジャンルなし）" : g, plants.Count(p => p.Genre == g), P.Dim));
+                    foreach (var g in settings.Genres) list.Add((g, g, live.Count(p => p.Genre == g), Ui.GenreColor(g, settings.Genres)));
+                    foreach (var g in live.Select(p => p.Genre).Distinct().Where(g => !settings.Genres.Contains(g)))
+                        list.Add((g, g == "" ? "（ジャンルなし）" : g, live.Count(p => p.Genre == g), P.Dim));
+                    break;
+                case "place":
+                    var byName = StringComparer.Create(new System.Globalization.CultureInfo("ja-JP"), true);
+                    var places = live.Select(p => p.Location).Where(x => x != "").Distinct().OrderBy(x => x, byName).ToList();
+                    for (var i = 0; i < places.Count; i++)
+                    {
+                        var pl = places[i];
+                        list.Add((pl, pl, live.Count(p => p.Location == pl), Theme.Mix(P.Accent, Ui.Blue, places.Count <= 1 ? 0 : (double)i / (places.Count - 1))));
+                    }
+                    list.Add(("-", "（場所が未登録）", live.Count(p => p.Location == ""), P.Dim));
+                    list.Add(("map", "庭マップに置いた植物", live.Count(p => p.OnMap), P.Green));
+                    list.Add(("nomap", "庭マップにまだない植物", live.Count(p => !p.OnMap), P.Dim));
                     break;
                 case "cold":
-                    list.Add(("warn", "冬越しに注意（" + Catalog.Temp(settings.WinterMin) + " より弱い）", plants.Count(p => p.Cold > settings.WinterMin), P.Red));
+                    list.Add(("warn", "冬越しに注意（" + Catalog.Temp(settings.WinterMin) + " より弱い）", live.Count(p => p.Cold > settings.WinterMin), P.Red));
                     var coldText = new[] { "", "弱い（+4℃より上）", "やや弱い（-2〜+3℃）", "やや強い（-3〜-9℃）", "強い（-10℃以下）" };
-                    for (var lv = 4; lv >= 1; lv--) list.Add((lv.ToString(), coldText[lv], plants.Count(p => Catalog.ColdLevel(p.Cold) == lv), Ui.ColdColor(lv)));
-                    list.Add(("0", "不明", plants.Count(p => !p.Cold.HasValue), P.Dim));
+                    for (var lv = 4; lv >= 1; lv--) list.Add((lv.ToString(), coldText[lv], live.Count(p => Catalog.ColdLevel(p.Cold) == lv), Ui.ColdColor(lv)));
+                    list.Add(("0", "不明", live.Count(p => !p.Cold.HasValue), P.Dim));
                     break;
                 case "heat":
-                    list.Add(("warn", "夏越しに注意（暑さに弱い）", plants.Count(p => p.Heat >= 1 && p.Heat <= 2), P.Amber));
-                    for (var h = 5; h >= 1; h--) list.Add((h.ToString(), Catalog.HeatNames[h], plants.Count(p => p.Heat == h), Ui.HeatColor(h)));
-                    list.Add(("0", "不明", plants.Count(p => p.Heat == 0), P.Dim));
+                    list.Add(("warn", "夏越しに注意（暑さに弱い）", live.Count(p => p.Heat >= 1 && p.Heat <= 2), P.Amber));
+                    for (var h = 5; h >= 1; h--) list.Add((h.ToString(), Catalog.HeatNames[h], live.Count(p => p.Heat == h), Ui.HeatColor(h)));
+                    list.Add(("0", "不明", live.Count(p => p.Heat == 0), P.Dim));
                     break;
                 case "month":
                     var now = DateTime.Now.Month;
                     var next = now % 12 + 1;
-                    list.Add(("now", "今月咲く（" + now + "月）", plants.Count(p => p.FlowerMonths.Contains(now)), Theme.Mix(P.Red, P.Amber, 0.3)));
-                    list.Add(("next", "来月咲く（" + next + "月）", plants.Count(p => p.FlowerMonths.Contains(next)), Theme.Mix(P.Red, P.Amber, 0.6)));
+                    list.Add(("now", "今月咲く（" + now + "月）", live.Count(p => p.FlowerMonths.Contains(now)), Theme.Mix(P.Red, P.Amber, 0.3)));
+                    list.Add(("next", "来月咲く（" + next + "月）", live.Count(p => p.FlowerMonths.Contains(next)), Theme.Mix(P.Red, P.Amber, 0.6)));
+                    list.Add(("mine", "わたしの庭で咲いた記録あり", live.Count(p => p.MyBloomMonths().Length > 0), P.Green));
                     for (var m = 1; m <= 12; m++)
                     {
                         var mm = m;
-                        list.Add((m.ToString(), m + "月", plants.Count(p => p.FlowerMonths.Contains(mm)), Theme.Mix(P.Red, P.Accent, m / 12.0)));
+                        list.Add((m.ToString(), m + "月", live.Count(p => p.FlowerMonths.Contains(mm)), Theme.Mix(P.Red, P.Accent, m / 12.0)));
                     }
-                    list.Add(("0", "不明", plants.Count(p => p.FlowerMonths.Length == 0), P.Dim));
+                    list.Add(("0", "不明", live.Count(p => p.FlowerMonths.Length == 0), P.Dim));
+                    break;
+                case "status":
+                    list.Add(("", "育てている", live.Count, P.Accent));
+                    list.Add((Plant.Dead, "枯れた", plants.Count(p => p.Status == Plant.Dead), P.Red));
+                    list.Add((Plant.GaveAway, "手放した", plants.Count(p => p.Status == Plant.GaveAway), P.Amber));
+                    list.Add(("all", "すべて（枯れた・手放したも）", plants.Count, P.Sub));
+                    list.Add(("dup", "2 回以上買った植物", live.Count(p => p.PurchaseCount > 1), P.Amber));
                     break;
                 case "source":
                     foreach (var s in new[] { "メール", "ブックマーク", "商品タグ", "手動", "リスト" })
-                        list.Add((s, s, plants.Count(p => p.Source == s), P.Sub));
+                        list.Add((s, s, live.Count(p => p.Source == s), P.Sub));
                     break;
             }
             return list;
         }
 
+        List<Plant> coldRisk = new List<Plant>(), heatRisk = new List<Plant>();
+
         bool Matches(Plant p, string kind, string value)
         {
+            if (kind == "status")
+            {
+                if (value == "all") return true;
+                if (value == "dup") return p.Alive && p.PurchaseCount > 1;
+                return value == "" ? p.Alive : p.Status == value;
+            }
+            if (!p.Alive) return false;
             if (value == "") return true;
             switch (kind)
             {
                 case "genre": return p.Genre == value;
+                case "place": return value == "-" ? p.Location == "" : value == "map" ? p.OnMap : value == "nomap" ? !p.OnMap : p.Location == value;
                 case "cold": return value == "warn" ? p.Cold > settings.WinterMin : value == "0" ? !p.Cold.HasValue : Catalog.ColdLevel(p.Cold).ToString() == value && p.Cold.HasValue;
                 case "heat": return value == "warn" ? p.Heat >= 1 && p.Heat <= 2 : p.Heat.ToString() == value;
                 case "month":
+                    if (value == "mine") return p.MyBloomMonths().Length > 0;
                     var m = value == "now" ? DateTime.Now.Month : value == "next" ? DateTime.Now.Month % 12 + 1 : int.Parse(value);
-                    return m == 0 ? p.FlowerMonths.Length == 0 : p.FlowerMonths.Contains(m);
+                    return m == 0 ? p.FlowerMonths.Length == 0 : p.FlowerMonths.Contains(m) || p.MyBloomMonths().Contains(m);
                 case "source": return p.Source == value;
+                case "weather": return value == "cold" ? coldRisk.Contains(p) : heatRisk.Contains(p);
+                case "task":
+                    var t = DateTime.Today;
+                    return Calendar.InMonth(p, t.Month, settings).Any(x => !Calendar.Done(p, x, t.Year, t.Month));
             }
             return true;
         }
@@ -345,7 +407,7 @@ namespace GardenZukan
                 lv.Items.Clear();
                 foreach (var (value, text, count, color) in NavItems(kv.Key))
                 {
-                    if (kv.Key == "source" && value != "" && count == 0) continue;
+                    if ((kv.Key == "source" || kv.Key == "place" && value != "-" && value != "map" && value != "nomap") && value != "" && count == 0) continue;
                     var it = new ListViewItem(text) { Name = value, Tag = color, ForeColor = count == 0 && value != "" ? Theme.P.Dim : Color.Empty };
                     it.SubItems.Add(count.ToString());
                     lv.Items.Add(it);
@@ -356,7 +418,7 @@ namespace GardenZukan
             }
         }
 
-        void SelectNav(string kind, string value)
+        void SelectNav(string kind, string value, bool fromTab = false)
         {
             if (kind == filterKind && value == filterValue) return;
             filterKind = kind;
@@ -390,6 +452,9 @@ namespace GardenZukan
                 case "登録が新しい順": return list.OrderByDescending(p => p.Added);
                 case "購入日が新しい順": return list.OrderBy(p => p.PurchasedOn == "" ? 1 : 0).ThenByDescending(p => p.PurchasedOn).ThenByDescending(p => p.Added);
                 case "写真が多い順": return list.OrderByDescending(p => p.Photos.Count).ThenBy(p => p.Name, byName);
+                case "水やりが古い順": return list.OrderBy(p => p.LastLog("水やり")?.Date ?? "").ThenBy(p => p.Name, byName);
+                case "購入回数が多い順": return list.OrderByDescending(p => p.PurchaseCount).ThenBy(p => p.Name, byName);
+                case "場所順": return list.OrderBy(p => p.Location == "" ? 1 : 0).ThenBy(p => p.Location, byName).ThenBy(p => p.Name, byName);
                 default: return list.OrderBy(p => p.Name, byName).ThenBy(p => p.Cultivar, byName);
             }
         }
@@ -428,11 +493,24 @@ namespace GardenZukan
             if (filterKind == "heat" && filterValue != "") title = "耐暑性: " + title;
             if (filterKind == "month" && filterValue != "" && !title.Contains("咲く")) title = title + "に咲く植物";
             if (filterKind == "source" && filterValue != "") title = "取り込み元: " + title;
+            if (filterKind == "place" && filterValue != "" && filterValue != "map" && filterValue != "nomap" && filterValue != "-") title = "📍 " + title;
+            if (filterKind == "status" && filterValue == "") title = "育てている植物";
+            if (filterKind == "weather") title = filterValue == "cold" ? "❄ 予報の寒さで危ない植物" : "☀ 予報の暑さで危ない植物";
+            if (filterKind == "task") title = DateTime.Today.Month + "月の作業がまだの植物";
             lblTitle.Text = title;
             lblSub.Text = shown.Count + " 種類" + (searchText != "" ? "（「" + searchText + "」で検索）" : "") + "  ·  並び順: " + settings.Sort;
             titleChips.Controls.Clear();
-            var warn = shown.Count(p => p.Cold > settings.WinterMin);
-            var summer = shown.Count(p => p.Heat >= 1 && p.Heat <= 2);
+            var warn = shown.Count(p => p.Alive && p.Cold > settings.WinterMin);
+            var summer = shown.Count(p => p.Alive && p.Heat >= 1 && p.Heat <= 2);
+            AddWeatherChips();
+            var pending = Calendar.Pending(plants, settings, DateTime.Today);
+            if (pending > 0)
+            {
+                var c = new Chip("▦ " + DateTime.Today.Month + "月の作業 " + pending + " 株", BadgeKind.Blue) { Cursor = Cursors.Hand };
+                tips.SetToolTip(c, "クリックで作業カレンダーを開きます（右クリックで作業がまだの植物だけを表示）");
+                c.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) SelectSpecial("task", "now"); else OpenCalendar(); };
+                titleChips.Controls.Add(c);
+            }
             var blooming = shown.Count(p => p.FlowerMonths.Contains(DateTime.Now.Month));
             var photos = shown.Sum(p => p.Photos.Count);
             if (blooming > 0) titleChips.Controls.Add(new Chip("✿ 今月咲く " + blooming, BadgeKind.Green));
@@ -449,11 +527,13 @@ namespace GardenZukan
             var c = new CardItem { Title = p.DisplayName, Tag = p, Placeholder = "画像なし" };
             var meta = new List<string> { p.Genre };
             if (p.Location != "") meta.Add(p.Location);
-            if (p.FlowerMonths.Length > 0) meta.Add("花 " + Catalog.Months(p.FlowerMonths));
+            if (p.FlowerMonths.Length > 0) meta.Add("花 " + Catalog.Months(p.FlowerMonths) + (p.MyBloomMonths().Length > 0 ? " ✿" : ""));
             c.Meta = string.Join("  ·  ", meta.Where(x => x != ""));
             if (p.Heat > 0) c.Badges.Add(new CardBadge("☀ " + Catalog.HeatNames[p.Heat], p.Heat >= 4 ? BadgeKind.Amber : p.Heat <= 2 ? BadgeKind.Red : BadgeKind.Gray));
             if (p.Cold.HasValue) c.Badges.Add(new CardBadge("❄ " + Catalog.Temp(p.Cold.Value), p.Cold > settings.WinterMin ? BadgeKind.Red : BadgeKind.Blue));
             if (p.Photos.Count > 1) c.Corner = "写真 " + p.Photos.Count;
+            if (p.PurchaseCount > 1) c.Badges.Add(new CardBadge(p.PurchaseCount + "回購入", BadgeKind.Gray));
+            if (!p.Alive) { c.Badges.Insert(0, new CardBadge(p.Status, BadgeKind.Red)); c.Meta = (p.StatusDate != "" ? p.StatusDate + "  ·  " : "") + c.Meta; }
             c.ToolTipText = p.DisplayName + "\n" + p.Genre + "\n耐暑性: " + Catalog.HeatLabel(p.Heat) + "\n耐寒性: " + Catalog.ColdLabel(p.Cold);
             return c;
         }
@@ -513,6 +593,20 @@ namespace GardenZukan
             ((ToolStripMenuItem)m.Items.Add("別の画面で大きく表示", null, (s, e) => OpenDetailWindow(p))).ShortcutKeyDisplayString = "Enter";
             ((ToolStripMenuItem)m.Items.Add("編集…", null, (s, e) => EditPlant(p))).ShortcutKeyDisplayString = "F2";
             m.Items.Add("写真を追加…", null, (s, e) => detail.AddPhotosDialog());
+            if (p != null && p.Photos.Count >= 2) m.Items.Add("成長を比べる…", null, (s, e) => detail.Compare(null));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("💧 今日水やりした", null, (s, e) => detail.QuickLog("水やり"));
+            m.Items.Add("✿ 今日咲いた", null, (s, e) => detail.AddBloom(DateTime.Today));
+            m.Items.Add("手入れを記録…", null, (s, e) => detail.LogDialog());
+            m.Items.Add("庭マップで見る", null, (s, e) => OpenMap(p));
+            var statusMenu = new ToolStripMenuItem("状態");
+            foreach (var st in Plant.Statuses)
+            {
+                var stt = st;
+                statusMenu.DropDownItems.Add(new ToolStripMenuItem(st, null, (s, e) => detail.ChangeStatus(stt)) { Checked = p?.StatusText == st });
+            }
+            m.Items.Add(statusMenu);
+            m.Items.Add(new ToolStripSeparator());
             if (p != null && p.Photos.Count == 0) m.Items.Add("画像を探し直す", null, (s, e) => detail.RefetchImage());
             if (!string.IsNullOrEmpty(p?.Url)) m.Items.Add("購入ページを開く", null, (s, e) => Ui.OpenUrl(p.Url));
             m.Items.Add("ジャンルを変える", null).Enabled = false;
@@ -641,6 +735,7 @@ namespace GardenZukan
             dv.Changed += x => { Save(); UpdateCard(x); RefreshNav(); if (x == current) detail.ShowPlant(x); };
             dv.EditRequested += x => { EditPlant(x); dv.ShowPlant(x); f.Text = x.DisplayName; };
             dv.DeleteRequested += x => { DeletePlant(x); if (!plants.Contains(x)) f.Close(); };
+            dv.ListChanged += x => RefreshAll();
             f.Controls.Add(dv);
             f.KeyDown += (s, e) =>
             {
@@ -704,16 +799,217 @@ namespace GardenZukan
             };
         }
 
-        void ReviewAndAdd(List<Candidate> candidates, string title)
+        bool ReviewAndAdd(List<Candidate> candidates, string title)
         {
-            if (candidates == null || candidates.Count == 0) return;
+            if (candidates == null || candidates.Count == 0) return false;
             using (var f = new CandidateForm(candidates, settings, plants, title))
             {
-                if (f.ShowDialog(this) != DialogResult.OK || f.Result.Count == 0) return;
-                var added = f.Result.Select(ToPlant).ToList();
+                if (f.ShowDialog(this) != DialogResult.OK) return false;
+                if (f.Result.Count == 0) return true;
+                var added = new List<Plant>();
+                var again = 0;
+                foreach (var c in f.Result)
+                {
+                    // 登録済みの植物は「もう一度買った記録」に入れる（同じ買い物ならなにもしない）
+                    var have = f.AsPurchase ? Dupes.Find(plants.Concat(added), c.Name, c.Cultivar) : null;
+                    if (have != null)
+                    {
+                        if (!Dupes.HasPurchase(have, c.Date, c.Shop)) { Dupes.AddPurchase(have, new Purchase { Date = c.Date, Shop = c.Shop, Price = c.Price, Url = c.Url, Note = c.Note }); again++; }
+                        continue;
+                    }
+                    added.Add(ToPlant(c));
+                }
                 plants.AddRange(added);
                 Save();
-                ShowAfterAdd(added);
+                if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
+                if (again > 0) lblStatus.Text = (added.Count > 0 ? added.Count + " 種類を追加し、" : "") + again + " 件を登録済みの植物の「購入の記録」に入れました";
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// リストのフォルダ（Google ドライブで同期しているフォルダなど）に、まだ取り込んでいないリストがあれば取り込む。
+        /// 登録済みで同じ日・同じお店の購入は、最初から外しておく
+        /// </summary>
+        void CheckListFolder(bool manual)
+        {
+            if (string.IsNullOrEmpty(settings.ListFolder) || !Directory.Exists(settings.ListFolder))
+            {
+                if (!manual) return;
+                using (var d = new FolderBrowserDialog { Description = "購入リスト（.tsv / .csv / .txt）を置くフォルダを選んでください。Claude が毎月作るリストを Google ドライブに保存するなら、パソコンで同期しているそのフォルダを選びます。" })
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    settings.ListFolder = d.SelectedPath;
+                    settings.Save();
+                }
+            }
+            List<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(settings.ListFolder)
+                    .Where(f => new[] { ".tsv", ".csv", ".txt" }.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                    .OrderBy(File.GetLastWriteTime).ToList();
+            }
+            catch (Exception ex) { if (manual) MessageBox.Show(this, "リストのフォルダを読めませんでした: " + ex.Message, Text); return; }
+            string Key(string f) => Path.GetFileName(f) + "|" + File.GetLastWriteTimeUtc(f).Ticks;
+            var fresh = files.Where(f => !settings.ImportedLists.Contains(Key(f))).ToList();
+            if (fresh.Count == 0) { if (manual) lblStatus.Text = "新しいリストはありません（" + settings.ListFolder + "）"; return; }
+            foreach (var f in fresh)
+            {
+                List<Candidate> found;
+                try { found = Extract.FromList(Mime.Decode(File.ReadAllBytes(f), "").TrimStart('\uFEFF'), settings.Genres, null); }
+                catch { continue; }
+                var todo = found.Where(c => !(Dupes.Find(plants, c.Name, c.Cultivar) is Plant have && Dupes.HasPurchase(have, c.Date, c.Shop))).ToList();
+                var ok = todo.Count == 0 || ReviewAndAdd(todo, "新しいリストを取り込む（" + Path.GetFileName(f) + "）");
+                if (!ok) continue;
+                settings.ImportedLists.Add(Key(f));
+                if (settings.ImportedLists.Count > 300) settings.ImportedLists.RemoveRange(0, settings.ImportedLists.Count - 300);
+                settings.Save();
+                if (todo.Count == 0) lblStatus.Text = "「" + Path.GetFileName(f) + "」は、すべて取り込み済みでした";
+            }
+        }
+
+        // ------------------------------------------------------------ 天気・作業・庭マップ・写真
+
+        void LoadWeather()
+        {
+            if (!settings.WeatherOn || !settings.HasPlace) { forecast = null; coldRisk.Clear(); heatRisk.Clear(); return; }
+            Weather.Get(settings).ContinueWith(t =>
+            {
+                if (IsDisposed) return;
+                forecast = t.Result;
+                coldRisk = Weather.ColdRisk(plants, forecast);
+                heatRisk = Weather.HeatRisk(plants, forecast, settings);
+                UpdateHeader(ShownPlants().ToList());
+                if (coldRisk.Count > 0 && filterKind != "weather")
+                {
+                    var d = forecast.Coldest(Weather.WatchDays);
+                    lblStatus.Text = "❄ " + Weather.DayName(d.Date) + "の最低気温は " + Catalog.Temp(Math.Round(d.Min, 1)) + " の予報です。寒さで危ない植物が " + coldRisk.Count + " 種類あります（上の札をクリック）";
+                }
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        void AddWeatherChips()
+        {
+            if (forecast == null) return;
+            var cold = forecast.Coldest(Weather.WatchDays);
+            var hot = forecast.Hottest(Weather.WatchDays);
+            if (cold == null) return;
+            coldRisk = Weather.ColdRisk(plants, forecast);
+            heatRisk = Weather.HeatRisk(plants, forecast, settings);
+            var info = new Chip("予報 " + Catalog.Temp(Math.Round(cold.Min)) + " 〜 " + Catalog.Temp(Math.Round(hot.Max)) + "（" + (settings.PlaceName == "" ? "設定の場所" : settings.PlaceName.Split('・')[0]) + "）");
+            tips.SetToolTip(info, string.Join("\n", forecast.Upcoming(7).Select(d => Weather.DayName(d.Date) + "  最低 " + Catalog.Temp(Math.Round(d.Min, 1)) + " / 最高 " + Catalog.Temp(Math.Round(d.Max, 1)))) + "\n（Open-Meteo の予報）");
+            titleChips.Controls.Add(info);
+            if (coldRisk.Count > 0)
+            {
+                var c = new Chip("❄ " + Weather.DayName(cold.Date) + " " + Catalog.Temp(Math.Round(cold.Min)) + "：寒さで危ない " + coldRisk.Count, BadgeKind.Red) { Cursor = Cursors.Hand };
+                tips.SetToolTip(c, "予報の最低気温が、耐寒温度（+1℃の余裕）を下回る植物です。室内・温室の植物は除いています。クリックで一覧を表示");
+                c.Click += (s, e) => SelectSpecial("weather", "cold");
+                titleChips.Controls.Add(c);
+            }
+            if (heatRisk.Count > 0)
+            {
+                var c = new Chip("☀ " + Weather.DayName(hot.Date) + " " + Catalog.Temp(Math.Round(hot.Max)) + "：暑さで危ない " + heatRisk.Count, BadgeKind.Amber) { Cursor = Cursors.Hand };
+                tips.SetToolTip(c, "最高気温 " + Catalog.Temp(settings.HotDay) + " 以上の予報の日、暑さに弱い植物です。クリックで一覧を表示");
+                c.Click += (s, e) => SelectSpecial("weather", "heat");
+                titleChips.Controls.Add(c);
+            }
+        }
+
+        void SelectSpecial(string kind, string value)
+        {
+            filterKind = kind;
+            filterValue = value;
+            foreach (var lv in navLists.Values) lv.SelectedItems.Clear();
+            RefreshCards();
+        }
+
+        void OpenCalendar()
+        {
+            if (calendarForm != null && !calendarForm.IsDisposed) { calendarForm.Activate(); return; }
+            calendarForm = new CalendarForm(plants, settings);
+            calendarForm.Changed += p => { Save(); UpdateCard(p); if (p == current) detail.ShowPlant(p); };
+            calendarForm.PlantClicked += p => ShowPlantInList(p);
+            calendarForm.FormClosed += (s, e) => RefreshAll();
+            calendarForm.Show(this);
+        }
+
+        void OpenMap(Plant select)
+        {
+            if (mapForm == null || mapForm.IsDisposed)
+            {
+                mapForm = new MapForm(plants, settings);
+                mapForm.Changed += p => { Save(); RefreshNav(); };
+                mapForm.PlantClicked += p => ShowPlantInList(p);
+                mapForm.Show(this);
+            }
+            else mapForm.Activate();
+            if (select != null && select.Alive) mapForm.Select(select);
+        }
+
+        /// <summary>植物を一覧で選んで見せる（絞り込みで見えなければ「すべて」に戻す）</summary>
+        void ShowPlantInList(Plant p)
+        {
+            if (!ShownPlants().Contains(p))
+            {
+                filterKind = p.Alive ? "genre" : "status"; filterValue = p.Alive ? "" : "all";
+                leftTabs.SelectedIndex = p.Alive ? 0 : 5;
+                txtSearch.Text = ""; searchText = "";
+            }
+            current = p;
+            RefreshAll();
+            Activate();
+        }
+
+        void SortPhotosByPlace()
+        {
+            using (var f = new PhotoSortForm(plants))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK || f.Result.Count == 0) return;
+                var n = 0;
+                foreach (var (file, p) in f.Result)
+                    try { p.Photos.Add(Store.ImportPhoto(p, file)); n++; } catch { }
+                Save();
+                RefreshAll();
+                detail.ShowPlant(current);
+                lblStatus.Text = n + " 枚の写真を " + f.Result.Select(x => x.plant).Distinct().Count() + " 種類の植物のギャラリーに入れました";
+            }
+        }
+
+        void MergeDupes()
+        {
+            var groups = Dupes.Groups(plants);
+            if (groups.Count == 0) { MessageBox.Show(this, "同じ名前・品種の植物はありません", Text); return; }
+            using (var f = new MergeForm(groups))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK || f.Selected.Count == 0) return;
+                foreach (var g in f.Selected)
+                {
+                    Dupes.Merge(g[0], g.Skip(1));
+                    foreach (var o in g.Skip(1)) plants.Remove(o);
+                }
+                Save();
+                thumbCache.Clear();
+                RefreshAll();
+                lblStatus.Text = f.Selected.Count + " 組をまとめました（2 回目以降の購入は「購入の記録」に入れました）";
+            }
+        }
+
+        void ExportHtml()
+        {
+            using (var d = new SaveFileDialog { Filter = "HTML（スマホのブラウザで開けます）|*.html", FileName = "ガーデニング図鑑.html" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                UseWaitCursor = true;
+                var list = plants.ToList();
+                var file = d.FileName;
+                Task.Run(() => HtmlExport.Write(file, list, settings, true, p => Images.Auto(p).Wait(4000) ? Images.Auto(p).Result?.File : null))
+                    .ContinueWith(t =>
+                    {
+                        UseWaitCursor = false;
+                        if (t.IsFaulted) { MessageBox.Show(this, "書き出せませんでした: " + t.Exception?.InnerException?.Message, Text); return; }
+                        lblStatus.Text = "書き出しました: " + file + "（OneDrive や Google ドライブに置くと、スマホで開けます）";
+                    }, TaskScheduler.FromCurrentSynchronizationContext());
             }
         }
 
@@ -728,6 +1024,7 @@ namespace GardenZukan
                     foreach (var p in plants.Where(p => p.Genre == from)) p.Genre = to;
                 if (f.Renames.Count > 0) Save();
             }
+            LoadWeather();
             if (filterKind == "genre" && filterValue != "" && !settings.Genres.Contains(filterValue) && !plants.Any(p => p.Genre == filterValue)) filterValue = "";
             RefreshAll();
             detail.ShowPlant(current);
@@ -746,10 +1043,11 @@ namespace GardenZukan
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string Q(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
                 var sb = new StringBuilder();
-                sb.AppendLine("植物名,品種名,ジャンル,耐暑性,耐寒温度,花の時期,日当たり,場所,購入日,お店,価格,購入ページ,取り込み元,写真の枚数,メモ");
+                sb.AppendLine("植物名,品種名,ジャンル,状態,耐暑性,耐寒温度,花の時期,咲いた月,日当たり,場所,購入日,お店,価格,購入回数,購入ページ,取り込み元,写真の枚数,最後の水やり,メモ");
                 foreach (var p in Sort(plants))
-                    sb.AppendLine(string.Join(",", new[] { p.Name, p.Cultivar, p.Genre, Catalog.HeatLabel(p.Heat), p.Cold.HasValue ? Catalog.Temp(p.Cold.Value) : "",
-                        Catalog.Months(p.FlowerMonths), p.Entry?.Sun, p.Location, p.PurchasedOn, p.Shop, p.Price, p.Url, p.Source, p.Photos.Count.ToString(), p.Note }.Select(Q)));
+                    sb.AppendLine(string.Join(",", new[] { p.Name, p.Cultivar, p.Genre, p.StatusText, Catalog.HeatLabel(p.Heat), p.Cold.HasValue ? Catalog.Temp(p.Cold.Value) : "",
+                        Catalog.Months(p.FlowerMonths), Catalog.Months(p.MyBloomMonths()), p.Entry?.Sun, p.Location, p.PurchasedOn, p.Shop, p.Price, p.PurchaseCount.ToString(), p.Url, p.Source,
+                        p.Photos.Count.ToString(), p.LastLog("水やり")?.Date, p.Note }.Select(Q)));
                 File.WriteAllText(d.FileName, sb.ToString(), new UTF8Encoding(true));
                 lblStatus.Text = "書き出しました: " + d.FileName;
             }

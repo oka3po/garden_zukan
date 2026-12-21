@@ -464,6 +464,9 @@ namespace UiKit
                     case "hot": return "\uE706";
                     case "photos": return "\uE91B";
                     case "export": return "\uEDE1";
+                    case "pin": return "\uE707";
+                    case "check": return "\uE73E";
+                    case "map": return "\uE826";
                 }
             }
             switch (name)
@@ -498,6 +501,9 @@ namespace UiKit
                 case "hot": return "☀";
                 case "photos": return "▣";
                 case "export": return "⇪";
+                case "pin": return "⌖";
+                case "check": return "✓";
+                case "map": return "▧";
             }
             return "";
         }

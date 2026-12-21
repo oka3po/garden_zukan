@@ -144,6 +144,80 @@ namespace GardenZukan
             Eq("OCR の空白を詰める", "クリスマスローズ 3.5号", Extract.JoinCjk("ク リ ス マ ス ロ ー ズ 3.5号"));
             Eq("タグの行選び", "クリスマスローズニゲル", Extract.TagLines("価格 498円\nクリスマスローズ ニゲル\n日当たり: 半日陰\nJAN 4900000000000")[0]);
 
+            // 作業カレンダー
+            var st = new Settings { WinterMin = -5 };
+            Eq("作業: 全ジャンルに作業", 0, Settings.DefaultGenres.Count(g => !Catalog.Tasks.Any(t => t.ByGenre && t.Target == g)));
+            Eq("作業: 対象はジャンルか図鑑のキー", 0, Catalog.Tasks.Count(t => !t.ByGenre && Catalog.Get(t.Target) == null));
+            var rose = new Plant { Name = "バラ", Cultivar = "アイスバーグ", Genre = "バラ" };
+            Eq("作業: バラの 1 月は剪定", true, Calendar.InMonth(rose, 1, st).Any(t => t.Kind == "剪定"));
+            Eq("作業: バラの花がら摘みは花の時期", "5,6,10,11", string.Join(",", Calendar.For(rose, st).First(t => t.Kind == "花がら摘み").Months));
+            var cr = new Plant { Name = "クリスマスローズ", Genre = "宿根草" };
+            Eq("作業: 図鑑の作業がジャンルの同じ種類より優先", "クリスマスローズ", Calendar.InMonth(cr, 11, st).First(t => t.Kind == "剪定").Label);
+            var acacia = new Plant { Name = "アカシア", Genre = "オージープランツ", ColdOverride = -3 };
+            Eq("作業: 寒さに弱いと防寒", true, Calendar.InMonth(acacia, 12, st).Any(t => t.Kind == "防寒"));
+            rose.AddLog("剪定", new DateTime(2026, 1, 20));
+            var prune = Calendar.InMonth(rose, 1, st).First(t => t.Kind == "剪定");
+            Eq("作業: 記録があれば済み", true, Calendar.Done(rose, prune, 2026, 1));
+            Eq("作業: 別の年は済みでない", false, Calendar.Done(rose, prune, 2027, 1));
+            var gs = Calendar.Groups(new[] { rose, new Plant { Name = "バラ", Cultivar = "ピース", Genre = "バラ" } }, 2, st);
+            Eq("作業: 同じ作業をまとめる", 2, gs.First(g => g.task.Kind == "剪定").plants.Count);
+
+            // 重複・購入の記録
+            var a = new Plant { Name = "オルラヤ", Cultivar = "ホワイト レース", PurchasedOn = "2026-03-01", Shop = "A店", Price = "500円" };
+            var b2 = new Plant { Name = "オルラヤ", Cultivar = "ホワイトレース", PurchasedOn = "2026-09-10", Shop = "B店", Note = "追加" };
+            Eq("重複: 空白の違いは同じ", 1, Dupes.Groups(new[] { a, b2, rose }).Count);
+            Dupes.Merge(a, new[] { b2 });
+            Eq("重複: まとめると 2 回購入", 2, a.PurchaseCount);
+            Eq("重複: メモも引き継ぐ", "追加", a.Note);
+            Dupes.AddPurchase(a, new Purchase { Date = "2026-09-10", Shop = "B店" });
+            Eq("重複: 同じ買い物は足さない", 2, a.PurchaseCount);
+            Dupes.AddPurchase(a, new Purchase { Date = "2025-05-01", Shop = "C店" });
+            Eq("重複: 古い購入が最初の購入になる", "2025-05-01/C店", a.PurchasedOn + "/" + a.Shop);
+            Eq("重複: 購入は古い順", "2025-05-01,2026-03-01,2026-09-10", string.Join(",", a.AllPurchases().Select(x => x.Date)));
+
+            // 保存と読み込み（新しい項目）
+            a.Status = Plant.Dead; a.StatusDate = "2026-08-01"; a.Blooms.Add("2026-05-03"); a.MapX = 0.25; a.MapY = 0.5;
+            a.AddLog("水やり", new DateTime(2026, 7, 1), "朝");
+            var back = Plant.FromJson((Dictionary<string, object>)Json.Parse(Json.Serialize(a.ToJson())));
+            Eq("保存: 状態", "枯れた/2026-08-01", back.Status + "/" + back.StatusDate);
+            Eq("保存: 購入の記録", 3, back.PurchaseCount);
+            Eq("保存: 手入れの記録", "水やり/2026-07-01/朝", back.Logs[0].Kind + "/" + back.Logs[0].Date + "/" + back.Logs[0].Note);
+            Eq("保存: 咲いた月", "5", string.Join(",", back.MyBloomMonths()));
+            Eq("保存: 庭マップ", "0.25,0.5", back.MapX.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + back.MapY.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Eq("保存: 古いデータは育てている", true, Plant.FromJson(new Dictionary<string, object> { ["name"] = "x" }).Alive);
+            Eq("記録: 何日前", "3 日前", CareLog.Ago(DateTime.Today.AddDays(-3)));
+
+            // 天気予報
+            var fj = "{\"daily\":{\"time\":[\"" + DateTime.Today.ToString("yyyy-MM-dd") + "\",\"" + DateTime.Today.AddDays(1).ToString("yyyy-MM-dd") + "\",\"" + DateTime.Today.AddDays(5).ToString("yyyy-MM-dd") + "\"],"
+                + "\"temperature_2m_max\":[8.1,6.0,36.5],\"temperature_2m_min\":[-1.2,-4.5,-9.0]}}";
+            var fc = Weather.Parse(fj);
+            Eq("天気: 3 日分", 3, fc?.Days.Count);
+            Eq("天気: 3 日以内でいちばん寒い", -4.5, fc?.Coldest(Weather.WatchDays).Min);
+            var warm = new Plant { Name = "アカシア", ColdOverride = -3 };
+            var tough = new Plant { Name = "オリーブ", ColdOverride = -10 };
+            var inside = new Plant { Name = "アカシア", ColdOverride = -3, Location = "室内" };
+            Eq("天気: 寒さで危ない植物", "アカシア", string.Join(",", Weather.ColdRisk(new[] { warm, tough, inside }, fc).Select(x => x.Name)));
+            Eq("天気: 3 日以内に猛暑なし", 0, Weather.HeatRisk(new[] { new Plant { Name = "x", HeatOverride = 1 } }, fc, st).Count);
+            var places = Weather.ParsePlaces("{\"results\":[{\"name\":\"八王子市\",\"latitude\":35.66,\"longitude\":139.32,\"admin1\":\"東京都\",\"country\":\"日本\"}]}");
+            Eq("天気: 場所の検索", "八王子市・東京都・日本", places.FirstOrDefault()?.Name);
+
+            // GPS
+            var dms = new byte[24];
+            void R(int i, uint n, uint d) { BitConverter.GetBytes(n).CopyTo(dms, i * 8); BitConverter.GetBytes(d).CopyTo(dms, i * 8 + 4); }
+            R(0, 35, 1); R(1, 30, 1); R(2, 3600, 100);
+            Eq("GPS: 度分秒", "35.51", PhotoPlace.Dms(dms).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+            var be = new byte[24];
+            void RB(int i, uint n, uint d) { for (var k = 0; k < 4; k++) { be[i * 8 + k] = (byte)(n >> (24 - 8 * k)); be[i * 8 + 4 + k] = (byte)(d >> (24 - 8 * k)); } }
+            RB(0, 35, 1); RB(1, 30, 1); RB(2, 3600, 100);
+            Eq("GPS: Motorola のバイト順", "35.51", PhotoPlace.Dms(be).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+            Eq("GPS: 距離", "111", Math.Round(PhotoPlace.Meters((35.0, 139.0), (35.001, 139.0))).ToString());
+
+            // HTML 書き出し
+            var page = HtmlExport.Build(new List<Plant> { rose, a }, st, false);
+            Eq("HTML: 植物が入る", true, page.Contains("アイスバーグ") && page.Contains("オルラヤ"));
+            Eq("HTML: 枯れた植物は最初は隠す", true, page.Contains("data-alive=\"0\"") && page.Contains(" hidden>"));
+            Eq("HTML: 文字はエスケープ", true, HtmlExport.Build(new List<Plant> { new Plant { Name = "<b>" } }, st, false).Contains("&lt;b&gt;"));
+
             Console.WriteLine(failed == 0 ? "すべて OK" : failed + " 件 NG");
             return failed == 0 ? 0 : 1;
         }

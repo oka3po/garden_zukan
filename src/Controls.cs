@@ -161,6 +161,7 @@ namespace GardenZukan
     public class MonthBar : Control
     {
         public int[] Months = new int[0];
+        public int[] Mine = new int[0];      // 自分の庭で咲いた月（小さな花の印）
         public Color OnColor = Color.HotPink;
 
         public MonthBar()
@@ -185,6 +186,8 @@ namespace GardenZukan
                 Theme.FillRound(g, on ? OnColor : P.Panel2, r, 5);
                 if (m == now)
                     using (var pen = new Pen(P.Text, 1.5f)) using (var path = Theme.Round(r, 5)) g.DrawPath(pen, path);
+                if (Mine.Contains(m))
+                    TextRenderer.DrawText(g, "✿", Font, Rectangle.Round(r), on ? Color.White : OnColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 TextRenderer.DrawText(g, m.ToString(), Font, Rectangle.Round(new RectangleF(r.X, 22, w, 16)), m == now ? P.Text : P.Sub,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.NoPadding);
             }
