@@ -22,7 +22,13 @@ jobs:
           dotnet-version: "8.0.x"
 
       - name: ビルド
-        run: dotnet build GardenZukan.csproj -c Release
+        # タグ（v1.2.3）のときは、exe の版をタグに合わせる（アプリの更新機能が版を確かめるため）
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            dotnet build GardenZukan.csproj -c Release -p:Version="${GITHUB_REF_NAME#v}"
+          else
+            dotnet build GardenZukan.csproj -c Release
+          fi
 
       - name: 配布ファイルをまとめる
         run: |

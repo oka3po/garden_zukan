@@ -19,7 +19,10 @@ namespace GardenZukan
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Contains("--offline")) Images.Offline = true;
-            Application.Run(new MainForm(args.Where(a => !a.StartsWith("--")).ToArray()));
+            Updater.CleanUp();
+            var form = new MainForm(args.Where(a => !a.StartsWith("--")).ToArray()) { JustUpdated = args.Contains("--updated") };
+            Application.Run(form);
+            if (Updater.RestartPending) Updater.StartNew();
         }
     }
 
@@ -30,6 +33,9 @@ namespace GardenZukan
         Plant current;
         int listGen;
         bool fillingCards;   // カードを並べ直している間は、選択の変化で詳細を作り直さない
+        public bool JustUpdated;   // 更新して起動し直したところ
+        Button btnUpdate;          // 新しい版があるときだけ出る
+        ReleaseInfo newRelease;
 
         // 左の一覧で選んでいるもの
         string filterKind = "genre";      // genre / cold / heat / month / source
@@ -83,6 +89,8 @@ namespace GardenZukan
                 if (fixedNames > 0) Save();
                 RefreshAll();
                 if (fixedNames > 0) lblStatus.Text = "植物名・品種名から、ウェブページの題名の余計な文字を消しました（" + fixedNames + " 件）";
+                if (JustUpdated) lblStatus.Text = "ガーデニング図鑑 " + Updater.Text(Updater.Current) + " に更新しました";
+                if (settings.UpdateCheck && !Images.Offline && settings.UpdateChecked != DateTime.Today.ToString("yyyy-MM-dd")) CheckUpdate(false);
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
                 if (files != null && files.Length > 0) BeginInvoke((Action)(() => DropFiles(files.Where(File.Exists).ToArray(), null)));
@@ -123,6 +131,10 @@ namespace GardenZukan
             btnMap.Click += (s, e) => OpenMap(current);
             tips.SetToolTip(btnMore, "書き出し・データのフォルダなど");
             toolButtons = new[] { btnAdd, btnImport, btnPhoto, btnCalendar, btnMap, btnSettings, btnMore };
+            btnUpdate = Ui.Button("⬆ 更新があります", true);
+            btnUpdate.Visible = false;
+            btnUpdate.Margin = new Padding(8, 0, 2, 0);
+            btnUpdate.Click += (s, e) => { if (newRelease != null) ShowUpdate(newRelease); };
 
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
@@ -161,6 +173,12 @@ namespace GardenZukan
             });
             moreMenu.Items.Add("データのフォルダを開く", null, (s, e) => { Directory.CreateDirectory(Store.Dir); Ui.OpenUrl(Store.Dir); });
             moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add("新しい版を確認する…", null, (s, e) => CheckUpdate(true));
+            var autoUpdate = new ToolStripMenuItem("起動時に新しい版を確認する") { Checked = settings.UpdateCheck, CheckOnClick = true };
+            autoUpdate.CheckedChanged += (s, e) => { settings.UpdateCheck = autoUpdate.Checked; settings.Save(); };
+            moreMenu.Items.Add(autoUpdate);
+            moreMenu.Items.Add("この版: " + Updater.Text(Updater.Current), null).Enabled = false;
+            moreMenu.Items.Add(new ToolStripSeparator());
             moreMenu.Items.Add("図鑑に載っている植物（" + Catalog.Entries.Count + " 種類）", null).Enabled = false;
             btnMore.Click += (s, e) => moreMenu.Show(btnMore, 0, btnMore.Height);
             foreach (var m in new[] { addMenu, importMenu, photoMenu, moreMenu }) Theme.Apply(m);
@@ -171,7 +189,7 @@ namespace GardenZukan
             cmbSort = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, Margin = new Padding(0, 4, 0, 0) };
             cmbSort.Items.AddRange(SortNames);
             cmbSort.SelectedIndexChanged += (s, e) => { settings.Sort = (string)cmbSort.SelectedItem; RefreshCards(); };
-            flLeft.Controls.AddRange(new Control[] { btnAdd, btnImport, btnPhoto, btnCalendar, btnMap, btnSettings, btnMore, txtSearch,
+            flLeft.Controls.AddRange(new Control[] { btnAdd, btnImport, btnPhoto, btnCalendar, btnMap, btnSettings, btnMore, btnUpdate, txtSearch,
                 new Label { Text = "並び順", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(0, 8, 6, 0) }, cmbSort });
             segSize = new Segmented { Items = new[] { "小", "中", "大" }, ToolTips = new[] { "カードを小さく", "カードを普通の大きさに", "カードを大きく" } };
             segSize.SelectedChanged += (s, e) => { cards.SizeIndex = segSize.Selected; settings.CardSize = segSize.Selected; };
@@ -1083,6 +1101,44 @@ namespace GardenZukan
             if (filterKind == "genre" && filterValue != "" && !settings.Genres.Contains(filterValue) && !plants.Any(p => p.Genre == filterValue)) filterValue = "";
             RefreshAll();
             detail.ShowPlant(current);
+        }
+
+        /// <summary>新しい版を確かめる。manual: メニューから（結果を必ず知らせる・とばした版も出す）</summary>
+        async void CheckUpdate(bool manual)
+        {
+            if (manual) lblStatus.Text = "新しい版を確認しています…";
+            ReleaseInfo r;
+            try { r = await Updater.Latest(); }
+            catch (Exception ex)
+            {
+                if (manual) { lblStatus.Text = ""; MessageBox.Show(this, "確認できませんでした: " + ex.Message, "新しい版を確認", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                return;
+            }
+            settings.UpdateChecked = DateTime.Today.ToString("yyyy-MM-dd");
+            settings.Save();
+            if (r == null || !Updater.IsNewer(r.Version, Updater.Current))
+            {
+                if (manual) { lblStatus.Text = ""; MessageBox.Show(this, "今の版（" + Updater.Text(Updater.Current) + "）がいちばん新しい版です。", "新しい版を確認"); }
+                return;
+            }
+            newRelease = r;
+            btnUpdate.Text = "⬆ " + r.VersionText + " に更新";
+            btnUpdate.Visible = true;
+            tips.SetToolTip(btnUpdate, "新しい版 " + r.VersionText + " があります。クリックで変更点を見て更新できます");
+            if (manual) ShowUpdate(r);
+            else if (r.Tag != settings.SkipVersion) lblStatus.Text = "新しい版 " + r.VersionText + " があります（上の「⬆ " + r.VersionText + " に更新」から更新できます）";
+            else btnUpdate.Visible = false;
+        }
+
+        void ShowUpdate(ReleaseInfo r)
+        {
+            using (var f = new UpdateForm(r, settings))
+            {
+                Theme.Apply(f);
+                f.ShowDialog(this);
+                if (f.Restart) { Save(); settings.Save(); Close(); return; }
+                if (settings.SkipVersion == r.Tag) btnUpdate.Visible = false;
+            }
         }
 
         void Save()

@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -223,6 +224,34 @@ namespace GardenZukan
             }
             Eq("保存: 古いデータは育てている", true, Plant.FromJson(new Dictionary<string, object> { ["name"] = "x" }).Alive);
             Eq("記録: 何日前", "3 日前", CareLog.Ago(DateTime.Today.AddDays(-3)));
+
+            // アプリの更新
+            Eq("更新: タグを読む", "1.2.3", Updater.Text(Updater.ParseTag("v1.2.3")));
+            Eq("更新: 2 桁のタグ", "1.2.0", Updater.Text(Updater.ParseTag("v1.2")));
+            Eq("更新: 読めないタグ", null, Updater.ParseTag("latest"));
+            Eq("更新: 新しい版", true, Updater.IsNewer(new Version(1, 2, 0), new Version(1, 1, 9, 0)));
+            Eq("更新: 同じ版は新しくない", false, Updater.IsNewer(new Version(1, 1), new Version(1, 1, 0, 0)));
+            Eq("更新: 古い版は新しくない", false, Updater.IsNewer(new Version(1, 0, 5), new Version(1, 1, 0, 0)));
+            {
+                var up = Updater.Parse(@"{""tag_name"":""v1.4.0"",""name"":""v1.4.0"",""body"":""- 庭マップ\r\n- 更新"",""html_url"":""https://github.com/oka3po/garden_zukan/releases/tag/v1.4.0"",
+                    ""draft"":false,""prerelease"":false,""assets"":[
+                    {""name"":""GardenZukan-v1.4.0.zip"",""browser_download_url"":""https://github.com/oka3po/garden_zukan/releases/download/v1.4.0/GardenZukan-v1.4.0.zip"",""size"":10},
+                    {""name"":""GardenZukan.exe"",""browser_download_url"":""https://github.com/oka3po/garden_zukan/releases/download/v1.4.0/GardenZukan.exe"",""size"":123456,""digest"":""sha256:ABCDEF""}]}");
+                Eq("更新: リリースを読む", "1.4.0/123456/abcdef", up == null ? "null" : up.VersionText + "/" + up.Size + "/" + up.Sha256);
+                Eq("更新: exe の場所", true, up != null && up.ExeUrl.EndsWith("/v1.4.0/GardenZukan.exe"));
+                Eq("更新: 変更点", "- 庭マップ\n- 更新", up?.Notes);
+                Eq("更新: よそのサイトの exe は使わない", null, Updater.Parse(@"{""tag_name"":""v9.0.0"",""assets"":[{""name"":""GardenZukan.exe"",""browser_download_url"":""https://example.com/GardenZukan.exe""}]}"));
+                Eq("更新: 下書きは使わない", null, Updater.Parse(@"{""tag_name"":""v9.0.0"",""draft"":true,""assets"":[]}"));
+                Eq("更新: exe のないリリース", null, Updater.Parse(@"{""tag_name"":""v9.0.0"",""assets"":[]}"));
+                // 落としたファイルの確かめ: 自分自身の exe は本物、中身が違えば SHA-256 で弾く
+                var selfExe = typeof(Updater).Assembly.Location;
+                var mine = new ReleaseInfo { Version = Updater.Current, Size = new FileInfo(selfExe).Length, Sha256 = Updater.Sha256(selfExe) };
+                Eq("更新: 本物の exe", null, Updater.Verify(selfExe, mine));
+                mine.Sha256 = "00";
+                Eq("更新: SHA-256 が違う", "ダウンロードしたファイルの SHA-256 が合いません", Updater.Verify(selfExe, mine));
+                mine.Sha256 = ""; mine.Version = new Version(99, 0, 0);
+                Eq("更新: 版が違う", true, Updater.Verify(selfExe, mine)?.Contains("合いません") == true);
+            }
 
             // 天気予報
             var fj = "{\"daily\":{\"time\":[\"" + DateTime.Today.ToString("yyyy-MM-dd") + "\",\"" + DateTime.Today.AddDays(1).ToString("yyyy-MM-dd") + "\",\"" + DateTime.Today.AddDays(5).ToString("yyyy-MM-dd") + "\"],"

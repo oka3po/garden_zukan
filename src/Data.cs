@@ -336,6 +336,9 @@ namespace GardenZukan
         public string PlaceName = "";      // 天気予報の場所
         public double Latitude = double.NaN, Longitude = double.NaN;
         public bool WeatherOn = true;
+        public bool UpdateCheck = true;    // 起動時に新しい版を確かめる（1 日 1 回）
+        public string UpdateChecked = "";  // 最後に確かめた日（yyyy-MM-dd）
+        public string SkipVersion = "";    // 「この版はとばす」にした版
         public double HotDay = 35;         // この最高気温を超える日は、暑さに弱い植物に印を付ける
         public string ListFolder = "";     // 購入リストを置くフォルダ（新しいリストがあれば起動時に取り込む）
         public List<string> ImportedLists = new List<string>();   // 取り込んだリスト（ファイル名と更新日時）
@@ -374,6 +377,9 @@ namespace GardenZukan
                 if (d.TryGetValue("weather", out var we) && we is bool web) s.WeatherOn = web;
                 if (d.TryGetValue("hotDay", out var hd) && hd is double hdd) s.HotDay = hdd;
                 s.ListFolder = S("listFolder", "");
+                if (d.TryGetValue("updateCheck", out var uc) && uc is bool ucb) s.UpdateCheck = ucb;
+                s.UpdateChecked = S("updateChecked", "");
+                s.SkipVersion = S("skipVersion", "");
                 if (d.TryGetValue("importedLists", out var il) && il is List<object> ill) s.ImportedLists = ill.Select(x => Convert.ToString(x)).ToList();
                 s.MapImage = S("mapImage", "");
                 if (d.TryGetValue("maps", out var mp) && mp is List<object> mpl)
@@ -402,6 +408,7 @@ namespace GardenZukan
                     ["galleryByMonth"] = GalleryByMonth,
                     ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
                     ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
+                    ["updateCheck"] = UpdateCheck, ["updateChecked"] = UpdateChecked, ["skipVersion"] = SkipVersion,
                     ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
                     ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
                     ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
