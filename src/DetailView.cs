@@ -51,7 +51,13 @@ namespace GardenZukan
 
             picHero = new PictureBox { Height = 250, Dock = DockStyle.Top, SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 0, 0, 2), Cursor = Cursors.Hand };
             Theme.SetRole(picHero, Role.Image);
-            picHero.Click += (s, e) => OpenViewer(0);
+            picHero.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenViewer(0); };
+            var heroMenu = new ContextMenuStrip();
+            heroMenu.Items.Add("画像を探し直す", null, (s, e) => RefetchImage());
+            heroMenu.Items.Add("写真を追加…", null, (s, e) => AddPhotosDialog());
+            heroMenu.Opening += (s, e) => Theme.Apply(heroMenu);
+            picHero.ContextMenuStrip = heroMenu;
+            lblHeroCredit.ContextMenuStrip = heroMenu;
             tips.SetToolTip(picHero, "クリックで大きく表示");
             lblHeroCredit = Ui.Note("");
             lblHeroCredit.Margin = new Padding(2, 0, 3, 8);
@@ -252,6 +258,33 @@ namespace GardenZukan
             old?.Dispose();
         }
 
+        void LoadAutoImage(Plant p, int myGen)
+        {
+            lblHeroCredit.Text = "画像を探しています…";
+            Images.Auto(p).ContinueWith(t => t.Result?.File == null ? (null, null) : (Images.Load(t.Result.File), t.Result), TaskScheduler.Default)
+                .ContinueWith(t =>
+                {
+                    var (img, info) = t.Result;
+                    if (myGen != gen || p.Photos.Count > 0) { img?.Dispose(); return; }
+                    if (img == null)
+                    {
+                        lblHeroCredit.Text = "画像が見つかりませんでした。写真をこの欄にドロップするか、Ctrl+V で貼り付けると追加できます（右クリック →「画像を探し直す」）";
+                        return;
+                    }
+                    SetHero(img, myGen);
+                    lblHeroCredit.Text = info.Credit + "（自分の写真を追加すると、そちらを表示します）";
+                }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        /// <summary>覚えている画像を捨てて、もう一度探す</summary>
+        public void RefetchImage()
+        {
+            if (plant == null) return;
+            Images.Forget(plant);
+            Changed?.Invoke(plant);
+            ShowPlant(plant);
+        }
+
         void LoadWiki(Plant p)
         {
             var myGen = gen;
@@ -268,13 +301,8 @@ namespace GardenZukan
                     lblDesc.Text = info.Extract;
                     lblDescCredit.Text = "説明: Wikipedia（CC BY-SA）";
                 }
-                if (p.Photos.Count == 0 && info.ImageFile != null && heroImage == null)
-                {
-                    var img = Images.Load(info.ImageFile);
-                    SetHero(img, myGen);
-                    lblHeroCredit.Text = "画像: Wikipedia「" + info.Title + "」（自分の写真を追加すると、そちらを表示します）";
-                }
             }, TaskScheduler.FromCurrentSynchronizationContext());
+            if (p.Photos.Count == 0) LoadAutoImage(p, myGen);
         }
 
         // ------------------------------------------------------------ ギャラリー

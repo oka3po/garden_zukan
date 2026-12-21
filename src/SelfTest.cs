@@ -77,6 +77,15 @@ namespace GardenZukan
 
             Eq("漢字 1 文字の品種名", "紅", Extract.CleanCultivar("紅", "ヤマアジサイ"));
             Eq("1 文字のかなは品種名にしない", "", Extract.CleanCultivar("ー", "バラ"));
+            // 購入ページの代表画像
+            var bu = new Uri("https://item.rakuten.co.jp/ogis/217c/");
+            Eq("og:image", "https://thumbnail.image.rakuten.co.jp/a/b.jpg", Images.PageImage("<head><meta content=\"https://thumbnail.image.rakuten.co.jp/a/b.jpg\" property=\"og:image\"></head>", bu));
+            Eq("og:image（相対）", "https://item.rakuten.co.jp/img/x.png", Images.PageImage("<meta property='og:image' content='/img/x.png'>", bu));
+            Eq("twitter:image", "https://example.com/t.jpg", Images.PageImage("<meta name=\"twitter:image\" content=\"//example.com/t.jpg\">", bu));
+            Eq("画像なし", null, Images.PageImage("<meta property=\"og:title\" content=\"x\">", bu));
+            var rel = typeof(Images).GetMethod("Related", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Eq("検索結果: 広すぎる項目は使わない", false, rel.Invoke(null, new object[] { "イネ科", "ペニセタム" }));
+            Eq("検索結果: 名前を含む項目は使う", true, rel.Invoke(null, new object[] { "キンギョソウ", "宿根キンギョソウ" }));
             // 写真の撮影年月・調べるサイト
             Eq("写真の撮影日", "2025-06-03", Store.PhotoDate("abc/20250603_101500.jpg").ToString("yyyy-MM-dd"));
             Eq("写真の撮影日（連番）", "2024-11", Store.PhotoDate("abc/20241130_235959_2.png").ToString("yyyy-MM"));

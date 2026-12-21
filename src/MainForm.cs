@@ -487,9 +487,7 @@ namespace GardenZukan
             else
             {
                 c.Placeholder = "画像を取得中";
-                var title = p.Entry?.Wiki;
-                if (string.IsNullOrEmpty(title)) title = p.Name;
-                task = Images.Wiki(title).ContinueWith(t => t.Result?.ImageFile == null ? null : (Image)Images.Thumb(t.Result.ImageFile, 540));
+                task = Images.Auto(p).ContinueWith(t => t.Result?.File == null ? null : (Image)Images.Thumb(t.Result.File, 540));
             }
             task.ContinueWith(t =>
             {
@@ -515,6 +513,7 @@ namespace GardenZukan
             ((ToolStripMenuItem)m.Items.Add("別の画面で大きく表示", null, (s, e) => OpenDetailWindow(p))).ShortcutKeyDisplayString = "Enter";
             ((ToolStripMenuItem)m.Items.Add("編集…", null, (s, e) => EditPlant(p))).ShortcutKeyDisplayString = "F2";
             m.Items.Add("写真を追加…", null, (s, e) => detail.AddPhotosDialog());
+            if (p != null && p.Photos.Count == 0) m.Items.Add("画像を探し直す", null, (s, e) => detail.RefetchImage());
             if (!string.IsNullOrEmpty(p?.Url)) m.Items.Add("購入ページを開く", null, (s, e) => Ui.OpenUrl(p.Url));
             m.Items.Add("ジャンルを変える", null).Enabled = false;
             var genreMenu = (ToolStripMenuItem)m.Items[m.Items.Count - 1];
