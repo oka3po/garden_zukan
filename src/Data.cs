@@ -30,12 +30,15 @@ namespace GardenZukan
         public List<string> Blooms = new List<string>();          // 咲いた日（yyyy-MM-dd）
         public List<CareLog> Logs = new List<CareLog>();          // 水やり・肥料などの記録
         public double MapX = -1, MapY = -1;                       // 庭マップの位置（0〜1。-1 なら置いていない）
+        public string MapId = "";                                 // 置いている庭マップ（GardenMap.Id）
 
         public const string Growing = "", Dead = "枯れた", GaveAway = "手放した";
         public static readonly string[] Statuses = { "育てている", Dead, GaveAway };
         public bool Alive => string.IsNullOrEmpty(Status);
         public string StatusText => Alive ? "育てている" : Status;
         public bool OnMap => MapX >= 0 && MapY >= 0;
+        public bool IsOn(GardenMap m) => OnMap && m != null && MapId == m.Id;
+        public void TakeOffMap() { MapX = MapY = -1; MapId = ""; }
 
         /// <summary>買った回数（最初の 1 回 + もう一度買った記録）</summary>
         public int PurchaseCount => 1 + Purchases.Count;
@@ -117,7 +120,7 @@ namespace GardenZukan
             ["bloomPhotos"] = BloomPhotos.Cast<object>().ToList(),
             ["blooms"] = Blooms.Cast<object>().ToList(),
             ["logs"] = Logs.Select(x => (object)x.ToJson()).ToList(),
-            ["mapX"] = MapX, ["mapY"] = MapY,
+            ["mapX"] = MapX, ["mapY"] = MapY, ["mapId"] = MapId,
         };
 
         static List<string> Strings(Dictionary<string, object> d, string k) =>
@@ -145,6 +148,7 @@ namespace GardenZukan
             p.Logs = Objects(d, "logs").Select(CareLog.FromJson).Where(x => x.Date != "").ToList();
             if (d.TryGetValue("mapX", out var mx) && mx is double mxd) p.MapX = mxd;
             if (d.TryGetValue("mapY", out var my) && my is double myd) p.MapY = myd;
+            p.MapId = S("mapId");
             if (p.Id == "") p.Id = Guid.NewGuid().ToString("N");
             if (d.TryGetValue("photos", out var ph) && ph is List<object> l) p.Photos = l.Select(x => Convert.ToString(x)).Where(x => !string.IsNullOrEmpty(x)).ToList();
             if (d.TryGetValue("heat", out var h) && h is double hd) p.HeatOverride = (int)hd;
@@ -335,7 +339,8 @@ namespace GardenZukan
         public double HotDay = 35;         // この最高気温を超える日は、暑さに弱い植物に印を付ける
         public string ListFolder = "";     // 購入リストを置くフォルダ（新しいリストがあれば起動時に取り込む）
         public List<string> ImportedLists = new List<string>();   // 取り込んだリスト（ファイル名と更新日時）
-        public string MapImage = "";       // 庭マップの画像（データのフォルダの中のファイル名）
+        public string MapImage = "";       // 以前の 1 枚だけの庭マップの画像（読み込み時に Maps へ移す）
+        public List<GardenMap> Maps = new List<GardenMap>();   // 庭マップ（南側・西側・玄関など、いくつでも）
         public double PinScale = 1;
 
         public bool HasPlace => !double.IsNaN(Latitude) && !double.IsNaN(Longitude);
@@ -371,6 +376,8 @@ namespace GardenZukan
                 s.ListFolder = S("listFolder", "");
                 if (d.TryGetValue("importedLists", out var il) && il is List<object> ill) s.ImportedLists = ill.Select(x => Convert.ToString(x)).ToList();
                 s.MapImage = S("mapImage", "");
+                if (d.TryGetValue("maps", out var mp) && mp is List<object> mpl)
+                    s.Maps = mpl.OfType<Dictionary<string, object>>().Select(GardenMap.FromJson).Where(x => x.Id != "").ToList();
                 if (d.TryGetValue("pinScale", out var ps) && ps is double psd) s.PinScale = psd;
                 if (d.TryGetValue("sites", out var st) && st is List<object> sl)
                     s.Sites = sl.OfType<Dictionary<string, object>>()
@@ -396,6 +403,7 @@ namespace GardenZukan
                     ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
                     ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
                     ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
+                    ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
                     ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
                 };
                 File.WriteAllText(FilePath, Json.Serialize(d), new UTF8Encoding(false));
@@ -405,6 +413,46 @@ namespace GardenZukan
     }
 
     /// <summary>詳細画面から調べに行くサイト。URL の {q} などを植物の名前に置き換える</summary>
+    /// <summary>庭マップ 1 枚（名前は自由: 南側・西側・玄関など）</summary>
+    public class GardenMap
+    {
+        public string Id = "", Name = "", Image = "";   // Image: データのフォルダの中のファイル名（"" なら画像なし）
+
+        public string ImagePath => Image == "" ? null : Path.Combine(Store.Dir, Image);
+        public override string ToString() => Name;
+
+        public static GardenMap New(string name) => new GardenMap { Id = Guid.NewGuid().ToString("N").Substring(0, 10), Name = name };
+
+        public Dictionary<string, object> ToJson() => new Dictionary<string, object> { ["id"] = Id, ["name"] = Name, ["image"] = Image };
+
+        public static GardenMap FromJson(Dictionary<string, object> d) =>
+            new GardenMap { Id = Plant.Str(d, "id"), Name = Plant.Str(d, "name"), Image = Plant.Str(d, "image") };
+
+        /// <summary>
+        /// 以前の 1 枚だけの庭マップを「庭」というマップに移す。どのマップにも属さないピンは最初のマップに入れる。
+        /// 変えたら true
+        /// </summary>
+        public static bool Migrate(Settings s, IEnumerable<Plant> plants)
+        {
+            var changed = false;
+            if (s.MapImage != "" && !s.Maps.Any(m => m.Image == s.MapImage))
+            {
+                var m = New("庭"); m.Image = s.MapImage;
+                s.Maps.Insert(0, m);
+                changed = true;
+            }
+            s.MapImage = "";
+            var lost = plants.Where(p => p.OnMap && !s.Maps.Any(m => m.Id == p.MapId)).ToList();
+            if (lost.Count > 0)
+            {
+                if (s.Maps.Count == 0) s.Maps.Add(New("庭"));
+                foreach (var p in lost) p.MapId = s.Maps[0].Id;
+                changed = true;
+            }
+            return changed;
+        }
+    }
+
     public class RefSite
     {
         public string Name, Url;

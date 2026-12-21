@@ -200,6 +200,27 @@ namespace GardenZukan
             Eq("保存: 手入れの記録", "水やり/2026-07-01/朝", back.Logs[0].Kind + "/" + back.Logs[0].Date + "/" + back.Logs[0].Note);
             Eq("保存: 咲いた月", "5", string.Join(",", back.MyBloomMonths()));
             Eq("保存: 庭マップ", "0.25,0.5", back.MapX.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + back.MapY.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // 庭マップ（複数）: 以前の 1 枚のマップは「庭」に移り、ピンもそこに入る
+            {
+                var ms = new Settings { MapImage = "map.jpg" };
+                var old = new Plant { Name = "x", MapX = 0.1, MapY = 0.2 };
+                var none = new Plant { Name = "y" };
+                Eq("マップ: 以前のマップを移す", true, GardenMap.Migrate(ms, new[] { old, none }));
+                Eq("マップ: 名前と画像", "庭/map.jpg", ms.Maps.Count + "" == "1" ? ms.Maps[0].Name + "/" + ms.Maps[0].Image : "count " + ms.Maps.Count);
+                Eq("マップ: ピンが入る", true, old.IsOn(ms.Maps[0]));
+                Eq("マップ: 置いていない植物はそのまま", false, none.OnMap);
+                Eq("マップ: 2 回目は何もしない", false, GardenMap.Migrate(ms, new[] { old, none }));
+                var south = GardenMap.New("南側"); ms.Maps.Add(south);
+                old.MapId = south.Id;
+                var ms2 = new Settings();
+                var sd = (Dictionary<string, object>)Json.Parse(Json.Serialize(new Dictionary<string, object> { ["maps"] = ms.Maps.Select(x => (object)x.ToJson()).ToList() }));
+                ms2.Maps = ((List<object>)sd["maps"]).OfType<Dictionary<string, object>>().Select(GardenMap.FromJson).ToList();
+                Eq("マップ: 保存", "庭,南側", string.Join(",", ms2.Maps.Select(x => x.Name)));
+                var back2 = Plant.FromJson((Dictionary<string, object>)Json.Parse(Json.Serialize(old.ToJson())));
+                Eq("マップ: 植物のマップを保存", true, back2.IsOn(south) && !back2.IsOn(ms.Maps[0]));
+                back2.TakeOffMap();
+                Eq("マップ: 外す", false, back2.OnMap || back2.MapId != "");
+            }
             Eq("保存: 古いデータは育てている", true, Plant.FromJson(new Dictionary<string, object> { ["name"] = "x" }).Alive);
             Eq("記録: 何日前", "3 日前", CareLog.Ago(DateTime.Today.AddDays(-3)));
 

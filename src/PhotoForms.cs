@@ -287,11 +287,13 @@ namespace GardenZukan
         readonly TextBox txtFilter;
         readonly MapCanvas canvas;
         readonly CheckBox chkLabels;
+        readonly ComboBox cmbMap;
+        readonly Button btnRename, btnDelete, btnImage;
+        GardenMap map;   // いま開いているマップ
 
         public event Action<Plant> Changed;
         public event Action<Plant> PlantClicked;
-
-        public static string MapPath(Settings s) => string.IsNullOrEmpty(s.MapImage) ? null : Path.Combine(Store.Dir, s.MapImage);
+        public event Action MapsChanged;
 
         public MapForm(List<Plant> plants, Settings settings)
         {
@@ -306,7 +308,7 @@ namespace GardenZukan
             left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Theme.SetRole(left, Role.Panel);
-            var note = Ui.Note("植物を選んでから地図をクリックすると、そこにピンを置きます。ピンはドラッグで動かせます。右クリックで外せます。");
+            var note = Ui.Note("植物を選んでから地図をクリックすると、そこにピンを置きます。ピンはドラッグで動かせます。右クリックで外せます。\n● このマップにある  ◐ 別のマップにある  ○ まだ置いていない");
             note.MaximumSize = new Size(265, 0);
             txtFilter = new TextBox { Dock = DockStyle.Top, Margin = new Padding(3, 4, 3, 6) };
             Ui.SetCue(txtFilter, "絞り込み");
@@ -320,32 +322,108 @@ namespace GardenZukan
 
             canvas = new MapCanvas(settings) { Dock = DockStyle.Fill };
             canvas.Plants = plants;
-            canvas.Placed += p => { FillList(); Changed?.Invoke(p); };
+            canvas.Placed += p => { if (p.OnMap && map != null) p.MapId = map.Id; FillList(); Changed?.Invoke(p); };
             canvas.PinClicked += p => { Select(p); };
             canvas.PinOpen += p => PlantClicked?.Invoke(p);
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 8, 10, 6) };
-            var btnImage = Ui.Button("地図の画像を選ぶ…", true); btnImage.Margin = new Padding(0, 0, 6, 0);
+            cmbMap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, Font = Ui.F(10.5f, FontStyle.Bold), Margin = new Padding(0, 2, 6, 0) };
+            cmbMap.SelectedIndexChanged += (s, e) => ShowMap(cmbMap.SelectedItem as GardenMap);
+            var btnAdd = Ui.Button("＋ マップを追加…"); btnAdd.Margin = new Padding(0, 0, 6, 0);
+            btnAdd.Click += (s, e) => AddMap();
+            btnRename = Ui.Button("名前を変える…"); btnRename.Margin = new Padding(0, 0, 6, 0);
+            btnRename.Click += (s, e) => RenameMap();
+            btnDelete = Ui.Button("削除…"); btnDelete.Margin = new Padding(0, 0, 18, 0);
+            btnDelete.Click += (s, e) => DeleteMap();
+            btnImage = Ui.Button("地図の画像を選ぶ…", true); btnImage.Margin = new Padding(0, 0, 6, 0);
             btnImage.Click += (s, e) => ChooseImage();
             chkLabels = new CheckBox { Text = "名前を出す", AutoSize = true, Checked = true, Margin = new Padding(14, 8, 6, 0) };
             chkLabels.CheckedChanged += (s, e) => { canvas.ShowLabels = chkLabels.Checked; canvas.Invalidate(); };
             var size = new TrackBar { Minimum = 6, Maximum = 20, Value = (int)Math.Round(Math.Max(0.6, Math.Min(2, settings.PinScale)) * 10), TickStyle = TickStyle.None, Width = 120, Margin = new Padding(6, 4, 0, 0) };
             size.ValueChanged += (s, e) => { settings.PinScale = size.Value / 10.0; canvas.Invalidate(); };
-            bar.Controls.AddRange(new Control[] { btnImage, chkLabels, new Label { Text = "ピンの大きさ", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(14, 8, 0, 0) }, size });
+            bar.Controls.AddRange(new Control[] { cmbMap, btnAdd, btnRename, btnDelete, btnImage, chkLabels, new Label { Text = "ピンの大きさ", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(14, 8, 0, 0) }, size });
 
             var right = new Panel { Dock = DockStyle.Fill };
             right.Controls.Add(canvas);
             right.Controls.Add(bar);
             Controls.Add(right);
             Controls.Add(left);
-            FillList();
+            if (settings.Maps.Count == 0) { settings.Maps.Add(GardenMap.New("庭")); settings.Save(); }
+            FillMaps(settings.Maps[0]);
             FormClosed += (s, e) => { settings.Save(); canvas.Dispose(); };
         }
 
         public void Select(Plant p)
         {
+            // 別のマップに置いてある植物なら、そのマップを開く
+            if (p.OnMap && map != null && p.MapId != map.Id)
+            {
+                var m = settings.Maps.FirstOrDefault(x => x.Id == p.MapId);
+                if (m != null) cmbMap.SelectedItem = m;
+            }
             if (!lst.Items.Contains(p)) { txtFilter.Text = ""; FillList(); }
             lst.SelectedItem = p;
+        }
+
+        void FillMaps(GardenMap select)
+        {
+            cmbMap.BeginUpdate();
+            cmbMap.Items.Clear();
+            foreach (var m in settings.Maps) cmbMap.Items.Add(m);
+            cmbMap.EndUpdate();
+            btnDelete.Enabled = settings.Maps.Count > 1;
+            cmbMap.SelectedItem = select ?? settings.Maps.FirstOrDefault();
+            if (cmbMap.SelectedItem == map) ShowMap(map);   // 名前だけ変えたときも表示を直す
+        }
+
+        void ShowMap(GardenMap m)
+        {
+            if (m == null) return;
+            map = m;
+            Text = "庭マップ: " + m.Name;
+            canvas.Map = m;
+            var path = m.ImagePath;
+            canvas.SetImage(path != null && File.Exists(path) ? Images.Load(path) : null);
+            FillList();
+        }
+
+        void AddMap()
+        {
+            var name = MapNameForm.Ask(this, "マップを追加", "", settings.Maps.Select(x => x.Name));
+            if (name == null) return;
+            var m = GardenMap.New(name);
+            settings.Maps.Add(m);
+            settings.Save();
+            FillMaps(m);
+            MapsChanged?.Invoke();
+        }
+
+        void RenameMap()
+        {
+            if (map == null) return;
+            var name = MapNameForm.Ask(this, "マップの名前を変える", map.Name, settings.Maps.Where(x => x != map).Select(x => x.Name));
+            if (name == null || name == map.Name) return;
+            map.Name = name;
+            settings.Save();
+            FillMaps(map);
+            MapsChanged?.Invoke();
+        }
+
+        void DeleteMap()
+        {
+            if (map == null || settings.Maps.Count <= 1) return;
+            var on = plants.Count(p => p.IsOn(map));
+            if (MessageBox.Show(this, "マップ「" + map.Name + "」を削除しますか？" + (on > 0 ? "\nこのマップに置いた " + on + " 個のピンも外れます（植物は消えません）。" : ""),
+                "マップを削除", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            var old = map;
+            foreach (var p in plants.Where(p => p.IsOn(old))) p.TakeOffMap();
+            canvas.SetImage(null);
+            try { if (old.ImagePath != null && File.Exists(old.ImagePath) && !settings.Maps.Any(x => x != old && x.Image == old.Image)) File.Delete(old.ImagePath); } catch { }
+            settings.Maps.Remove(old);
+            settings.Save();
+            map = null;
+            FillMaps(settings.Maps[0]);
+            MapsChanged?.Invoke();
         }
 
         void FillList()
@@ -356,7 +434,7 @@ namespace GardenZukan
             lst.Items.Clear();
             var byName = StringComparer.Create(new System.Globalization.CultureInfo("ja-JP"), true);
             foreach (var p in plants.Where(p => p.Alive && (q == "" || Catalog.Normalize(p.DisplayName + p.Location + p.Genre).Contains(q)))
-                .OrderBy(p => p.OnMap ? 1 : 0).ThenBy(p => p.DisplayName, byName))
+                .OrderBy(p => p.IsOn(map) ? 2 : p.OnMap ? 1 : 0).ThenBy(p => p.DisplayName, byName))
                 lst.Items.Add(p);
             if (sel != null && lst.Items.Contains(sel)) lst.SelectedItem = sel;
             lst.EndUpdate();
@@ -372,10 +450,23 @@ namespace GardenZukan
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var c = Ui.GenreColor(p.Genre, settings.Genres);
             var r = new Rectangle(e.Bounds.X + 8, e.Bounds.Y + e.Bounds.Height / 2 - 5, 10, 10);
-            if (p.OnMap) using (var b = new SolidBrush(c)) e.Graphics.FillEllipse(b, r);
-            else using (var pen = new Pen(c, 1.5f)) e.Graphics.DrawEllipse(pen, r);
-            TextRenderer.DrawText(e.Graphics, p.DisplayName, lst.Font, new Rectangle(e.Bounds.X + 26, e.Bounds.Y, e.Bounds.Width - 30, e.Bounds.Height),
-                p.OnMap ? P.Text : P.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            var here = p.IsOn(map);
+            if (here) using (var b = new SolidBrush(c)) e.Graphics.FillEllipse(b, r);
+            else
+            {
+                if (p.OnMap) using (var b = new SolidBrush(c)) e.Graphics.FillPie(b, r, 90, 180);   // 別のマップにある: 半分
+                using (var pen = new Pen(c, 1.5f)) e.Graphics.DrawEllipse(pen, r);
+            }
+            var other = p.OnMap && !here ? settings.Maps.FirstOrDefault(x => x.Id == p.MapId)?.Name : null;
+            var tr = new Rectangle(e.Bounds.X + 26, e.Bounds.Y, e.Bounds.Width - 30, e.Bounds.Height);
+            if (other != null)
+            {
+                var w = TextRenderer.MeasureText(other, Ui.F(8f), Size.Empty, TextFormatFlags.NoPadding).Width + 4;
+                TextRenderer.DrawText(e.Graphics, other, Ui.F(8f), new Rectangle(tr.Right - w, tr.Y, w, tr.Height), P.Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+                tr.Width -= w + 4;
+            }
+            TextRenderer.DrawText(e.Graphics, p.DisplayName, lst.Font, tr,
+                here ? P.Text : P.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
         void ChooseImage()
@@ -385,15 +476,16 @@ namespace GardenZukan
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 try
                 {
+                    if (map == null) return;
                     Directory.CreateDirectory(Store.Dir);
-                    var name = "map" + Path.GetExtension(d.FileName).ToLowerInvariant();
-                    var old = MapPath(settings);
+                    var name = "map_" + map.Id + Path.GetExtension(d.FileName).ToLowerInvariant();
+                    var old = map.ImagePath;
                     canvas.SetImage(null);
-                    if (old != null && File.Exists(old)) File.Delete(old);
+                    if (old != null && File.Exists(old) && !settings.Maps.Any(x => x != map && x.Image == map.Image)) File.Delete(old);
                     File.Copy(d.FileName, Path.Combine(Store.Dir, name), true);
-                    settings.MapImage = name;
+                    map.Image = name;
                     settings.Save();
-                    canvas.SetImage(Images.Load(MapPath(settings)));
+                    canvas.SetImage(Images.Load(map.ImagePath));
                 }
                 catch (Exception ex) { MessageBox.Show(this, "読めませんでした: " + ex.Message, Text); }
             }
@@ -406,6 +498,7 @@ namespace GardenZukan
         readonly Settings settings;
         Image image;
         public List<Plant> Plants = new List<Plant>();
+        public GardenMap Map;      // このマップに置いた植物だけを描く
         public Plant Selected;
         public bool ShowLabels = true;
         Plant dragging, hot;
@@ -418,9 +511,9 @@ namespace GardenZukan
             this.settings = settings;
             DoubleBuffered = true; ResizeRedraw = true;
             Font = Ui.F(8.5f, FontStyle.Bold);
-            var path = MapForm.MapPath(settings);
-            if (path != null && File.Exists(path)) image = Images.Load(path);
         }
+
+        IEnumerable<Plant> Here => Plants.Where(p => p.Alive && p.IsOn(Map));
 
         public void SetImage(Image img) { image?.Dispose(); image = img; Invalidate(); }
 
@@ -438,7 +531,7 @@ namespace GardenZukan
         PointF At(Plant p) { var a = Area(); return new PointF(a.X + (float)p.MapX * a.Width, a.Y + (float)p.MapY * a.Height); }
         float Radius => 9f * (float)settings.PinScale;
 
-        Plant HitTest(Point pt) => Plants.Where(p => p.Alive && p.OnMap)
+        Plant HitTest(Point pt) => Here
             .Select(p => (p, d: Dist(At(p), pt))).Where(x => x.d <= Radius + 3).OrderBy(x => x.d).Select(x => x.p).FirstOrDefault();
 
         static float Dist(PointF a, Point b) => (float)Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
@@ -463,7 +556,7 @@ namespace GardenZukan
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             }
             var r = Radius;
-            foreach (var p in Plants.Where(p => p.Alive && p.OnMap).OrderBy(p => p == Selected ? 1 : 0))
+            foreach (var p in Here.OrderBy(p => p == Selected ? 1 : 0))
             {
                 var c = At(p);
                 var color = Ui.GenreColor(p.Genre, settings.Genres);
@@ -492,7 +585,7 @@ namespace GardenZukan
                 if (hit == null) return;
                 var m = new ContextMenuStrip();
                 m.Items.Add("「" + hit.DisplayName + "」を開く", null, (s, a) => PinOpen?.Invoke(hit));
-                m.Items.Add("地図から外す", null, (s, a) => { hit.MapX = hit.MapY = -1; Invalidate(); Placed?.Invoke(hit); });
+                m.Items.Add("地図から外す", null, (s, a) => { hit.TakeOffMap(); Invalidate(); Placed?.Invoke(hit); });
                 Theme.Apply(m);
                 m.Show(this, e.Location);
                 return;
@@ -529,7 +622,57 @@ namespace GardenZukan
             var a = Area();
             p.MapX = Math.Max(0, Math.Min(1, (pt.X - a.X) / a.Width));
             p.MapY = Math.Max(0, Math.Min(1, (pt.Y - a.Y) / a.Height));
+            if (Map != null) p.MapId = Map.Id;   // 別のマップにあった植物は、このマップへ移る
             Invalidate();
+        }
+    }
+
+    /// <summary>庭マップの名前を聞く（よく使う名前を押して入れられる）</summary>
+    public class MapNameForm : Form
+    {
+        static readonly string[] Suggestions = { "南側", "北側", "東側", "西側", "玄関", "裏庭", "ベランダ", "駐車場", "花壇", "鉢置き場" };
+        readonly TextBox txt;
+
+        MapNameForm(string title, string current, IEnumerable<string> taken)
+        {
+            Ui.Setup(this, title, new Size(460, 260));
+            var used = new HashSet<string>(taken);
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(18, 14, 18, 4) };
+            panel.Controls.Add(new Label { Text = "マップの名前（自由に入れられます）", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(3, 0, 3, 4) });
+            txt = new TextBox { Text = current, Dock = DockStyle.Top, Font = Ui.F(11f) };
+            panel.Controls.Add(txt);
+            var row = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 10, 0, 0) };
+            foreach (var sname in Suggestions.Where(x => !used.Contains(x)))
+            {
+                var c = new Chip(sname) { Cursor = Cursors.Hand };
+                c.Click += (s, e) => { txt.Text = sname; txt.SelectAll(); txt.Focus(); };
+                row.Controls.Add(c);
+            }
+            panel.Controls.Add(row);
+            var ok = Ui.Button("OK", true);
+            var cancel = Ui.Button("キャンセル");
+            cancel.DialogResult = DialogResult.Cancel;
+            ok.Click += (s, e) =>
+            {
+                var n = txt.Text.Trim();
+                if (n == "") { txt.Focus(); return; }
+                if (used.Contains(n)) { MessageBox.Show(this, "「" + n + "」という名前のマップはもうあります。", Text); return; }
+                DialogResult = DialogResult.OK;
+            };
+            AcceptButton = ok; CancelButton = cancel;
+            Controls.Add(panel);
+            Controls.Add(Ui.ButtonRow(cancel, ok));
+            Shown += (s, e) => { txt.Focus(); txt.SelectAll(); };
+        }
+
+        /// <summary>名前を聞く（キャンセルなら null）</summary>
+        public static string Ask(IWin32Window owner, string title, string current, IEnumerable<string> taken)
+        {
+            using (var f = new MapNameForm(title, current, taken))
+            {
+                Theme.Apply(f);
+                return f.ShowDialog(owner) == DialogResult.OK ? f.txt.Text.Trim() : null;
+            }
         }
     }
 }

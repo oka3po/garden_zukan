@@ -71,6 +71,8 @@ namespace GardenZukan
             MinimumSize = new Size(1080, 640);
             KeyPreview = true;
             Theme.Init(settings.Theme != "light");
+            // 以前の 1 枚だけの庭マップを、名前付きのマップ（「庭」）に移す
+            if (GardenMap.Migrate(settings, plants)) { settings.Save(); try { Store.Save(plants); } catch { } }
             BuildUi();
             Theme.Apply(this);
             RestoreWindow();
@@ -335,7 +337,9 @@ namespace GardenZukan
                         list.Add((pl, pl, live.Count(p => p.Location == pl), Theme.Mix(P.Accent, Ui.Blue, places.Count <= 1 ? 0 : (double)i / (places.Count - 1))));
                     }
                     list.Add(("-", "（場所が未登録）", live.Count(p => p.Location == ""), P.Dim));
-                    list.Add(("map", "庭マップに置いた植物", live.Count(p => p.OnMap), P.Green));
+                    foreach (var m in settings.Maps)
+                        list.Add(("map:" + m.Id, "🗺 " + m.Name, live.Count(p => p.IsOn(m)), P.Green));
+                    if (settings.Maps.Count == 0) list.Add(("map", "庭マップに置いた植物", live.Count(p => p.OnMap), P.Green));
                     list.Add(("nomap", "庭マップにまだない植物", live.Count(p => !p.OnMap), P.Dim));
                     break;
                 case "cold":
@@ -392,7 +396,8 @@ namespace GardenZukan
             switch (kind)
             {
                 case "genre": return p.Genre == value;
-                case "place": return value == "-" ? p.Location == "" : value == "map" ? p.OnMap : value == "nomap" ? !p.OnMap : p.Location == value;
+                case "place": return value == "-" ? p.Location == "" : value == "map" ? p.OnMap : value == "nomap" ? !p.OnMap
+                    : value.StartsWith("map:") ? p.OnMap && p.MapId == value.Substring(4) : p.Location == value;
                 case "cold": return value == "warn" ? p.Cold > settings.WinterMin : value == "0" ? !p.Cold.HasValue : Catalog.ColdLevel(p.Cold).ToString() == value && p.Cold.HasValue;
                 case "heat": return value == "warn" ? p.Heat >= 1 && p.Heat <= 2 : p.Heat.ToString() == value;
                 case "month":
@@ -418,7 +423,7 @@ namespace GardenZukan
                 lv.Items.Clear();
                 foreach (var (value, text, count, color) in NavItems(kv.Key))
                 {
-                    if ((kv.Key == "source" || kv.Key == "place" && value != "-" && value != "map" && value != "nomap") && value != "" && count == 0) continue;
+                    if ((kv.Key == "source" || kv.Key == "place" && value != "-" && value != "map" && value != "nomap" && !value.StartsWith("map:")) && value != "" && count == 0) continue;
                     var it = new ListViewItem(text) { Name = value, Tag = color, ForeColor = count == 0 && value != "" ? Theme.P.Dim : Color.Empty };
                     it.SubItems.Add(count.ToString());
                     lv.Items.Add(it);
@@ -515,7 +520,8 @@ namespace GardenZukan
             if (filterKind == "heat" && filterValue != "") title = "耐暑性: " + title;
             if (filterKind == "month" && filterValue != "" && !title.Contains("咲く")) title = title + "に咲く植物";
             if (filterKind == "source" && filterValue != "") title = "取り込み元: " + title;
-            if (filterKind == "place" && filterValue != "" && filterValue != "map" && filterValue != "nomap" && filterValue != "-") title = "📍 " + title;
+            if (filterKind == "place" && filterValue != "" && filterValue != "map" && filterValue != "nomap" && filterValue != "-" && !filterValue.StartsWith("map:")) title = "📍 " + title;
+            if (filterKind == "place" && filterValue.StartsWith("map:")) title = "庭マップ: " + title.Replace("🗺 ", "");
             if (filterKind == "status" && filterValue == "") title = "育てている植物";
             if (filterKind == "weather") title = filterValue == "cold" ? "❄ 予報の寒さで危ない植物" : "☀ 予報の暑さで危ない植物";
             if (filterKind == "task") title = DateTime.Today.Month + "月の作業がまだの植物";
@@ -988,6 +994,7 @@ namespace GardenZukan
             {
                 mapForm = new MapForm(plants, settings);
                 mapForm.Changed += p => { Save(); RefreshNav(); };
+                mapForm.MapsChanged += () => { settings.Save(); Save(); RefreshAll(); };
                 mapForm.PlantClicked += p => ShowPlantInList(p);
                 mapForm.Show(this);
             }

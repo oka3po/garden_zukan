@@ -63,7 +63,7 @@ namespace GardenZukan
                 if (first.Genre == "") first.Genre = o.Genre;
                 if (first.HeatOverride == 0) first.HeatOverride = o.HeatOverride;
                 if (!first.ColdOverride.HasValue) first.ColdOverride = o.ColdOverride;
-                if (!first.OnMap && o.OnMap) { first.MapX = o.MapX; first.MapY = o.MapY; }
+                if (!first.OnMap && o.OnMap) { first.MapX = o.MapX; first.MapY = o.MapY; first.MapId = o.MapId; }
                 if (o.Added < first.Added) first.Added = o.Added;
                 if (o.Alive && !first.Alive) { first.Status = ""; first.StatusDate = ""; }
             }

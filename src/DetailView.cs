@@ -200,6 +200,8 @@ namespace GardenZukan
             if (e != null && !string.IsNullOrEmpty(e.Sun)) chips.Controls.Add(new Chip("☀ " + e.Sun));
             if (e != null && !string.IsNullOrEmpty(e.Water)) chips.Controls.Add(new Chip("💧 水やり " + e.Water));
             if (!string.IsNullOrEmpty(p.Location)) chips.Controls.Add(new Chip(p.Location));
+            var onMap = p.OnMap ? settings.Maps.FirstOrDefault(m => m.Id == p.MapId) : null;
+            if (onMap != null) chips.Controls.Add(new Chip("🗺 " + onMap.Name));
             if (p.Cold.HasValue && p.Cold.Value > settings.WinterMin && p.Alive) chips.Controls.Add(new Chip("冬越しに注意", BadgeKind.Red));
             if (p.Heat >= 1 && p.Heat <= 2) chips.Controls.Add(new Chip("夏越しに注意", BadgeKind.Amber));
 
