@@ -172,6 +172,10 @@ namespace GardenZukan
             body.Visible = p != null;
             if (p == null) return;
             SuspendLayout();
+            // 中の枠もまとめて止めて、最後に 1 回だけ並べる（ラベルを足すたびに並べ直すと遅い）
+            var frozen = new List<Control> { body };
+            foreach (Control c in body.Controls) if (c is Panel) frozen.Add(c);
+            foreach (var c in frozen) c.SuspendLayout();
             var e = p.Entry;
             var P = Theme.P;
             lblName.Text = p.DisplayName;
@@ -217,7 +221,6 @@ namespace GardenZukan
             months.Visible = p.FlowerMonths.Length > 0 || mine.Length > 0;
             months.Invalidate();
 
-            // 説明と育て方
             lblDesc.Text = e?.Description ?? "";
             lblDescCredit.Text = "";
             lblDesc.ForeColor = P.Text;
@@ -251,6 +254,8 @@ namespace GardenZukan
             ShowHero();
             LoadWiki(p);
             Relayout();
+            for (var i = frozen.Count - 1; i >= 0; i--) frozen[i].ResumeLayout(false);
+            body.PerformLayout();
             ResumeLayout(true);
             AutoScrollPosition = new Point(0, 0);
         }

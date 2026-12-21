@@ -29,6 +29,7 @@ namespace GardenZukan
         List<Plant> plants = Store.Load();
         Plant current;
         int listGen;
+        bool fillingCards;   // カードを並べ直している間は、選択の変化で詳細を作り直さない
 
         // 左の一覧で選んでいるもの
         string filterKind = "genre";      // genre / cold / heat / month / source
@@ -207,7 +208,7 @@ namespace GardenZukan
             head.Controls.Add(titleChips);
             cards = new CardView { Dock = DockStyle.Fill, Aspect = 3f / 4f, Widths = new[] { 150, 200, 270 }, TitleLines = 2 };
             Theme.SetRole(cards, Role.Bg);
-            cards.SelectedIndexChanged += (s, e) => SelectPlant(cards.SelectedItem?.Tag as Plant);
+            cards.SelectedIndexChanged += (s, e) => { if (!fillingCards) SelectPlant(cards.SelectedItem?.Tag as Plant); };
             cards.ItemActivate += (s, e) => { if (cards.SelectedItem?.Tag is Plant p) OpenDetailWindow(p); };
             cards.MouseUp += (s, e) =>
             {
@@ -472,14 +473,17 @@ namespace GardenZukan
         void RefreshAll()
         {
             RefreshNav();
-            RefreshCards();
+            RefreshCards(true);
         }
 
-        void RefreshCards()
+        /// <summary>カードを並べ直す。reshowDetail: 中身が変わったので右の詳細も作り直す（絞り込み・並び替えだけなら不要）</summary>
+        void RefreshCards(bool reshowDetail = false)
         {
             var gen = ++listGen;
             var shown = ShownPlants().ToList();
             var keep = current;
+            // 並べ直しの途中で一度「選択なし」になっても、右の詳細は作り直さない（最後に 1 回だけ）
+            fillingCards = true;
             cards.BeginUpdate();
             cards.Items.Clear();
             foreach (var p in shown) cards.Items.Add(MakeCard(p));
@@ -491,8 +495,16 @@ namespace GardenZukan
                 : "当てはまる植物がありません";
             var again = cards.Items.FirstOrDefault(c => c.Tag == keep) ?? (cards.Items.Count > 0 ? cards.Items[0] : null);
             if (again != null) { cards.Select(again); cards.EnsureVisible(again); }
-            else SelectPlant(null);
+            fillingCards = false;
             LoadCardImages(gen);
+            var next = again?.Tag as Plant;
+            if (reshowDetail && next == current && next != null && IsHandleCreated) BeginInvoke((Action)(() => { if (gen == listGen) detail.ShowPlant(current); }));
+            else if (next != current || detail.Plant != next)
+            {
+                // 先にカードを描いてから、右の詳細を作る（一覧がすぐ切り替わって見える）
+                if (IsHandleCreated) { cards.Update(); BeginInvoke((Action)(() => { if (gen == listGen) SelectPlant(cards.SelectedItem?.Tag as Plant); })); }
+                else SelectPlant(next);
+            }
         }
 
         void UpdateHeader(List<Plant> shown)
@@ -567,22 +579,25 @@ namespace GardenZukan
         void LoadCardImage(CardItem c, int gen)
         {
             var p = (Plant)c.Tag;
-            var cover = p.Photos.Select(Store.PhotoPath).FirstOrDefault(File.Exists);
-            if (cover != null)
-                lock (thumbCache) if (thumbCache.TryGetValue(cover, out var cached)) { c.Image = new Bitmap(cached); return; }
-            if (cover == null) c.Placeholder = "画像を取得中";
-            var fileTask = cover != null ? Task.FromResult(cover) : Images.Auto(p).ContinueWith(t => t.IsFaulted ? null : t.Result?.File);
+            // 画像の準備（ファイルの確認・縮小・複製）はすべて裏で行い、一覧の切り替えを待たせない
+            c.Placeholder = "";
+            var fileTask = Task.Run(() =>
+            {
+                var cover = p.Photos.Select(Store.PhotoPath).FirstOrDefault(File.Exists);
+                if (cover != null || gen != listGen) return Task.FromResult(cover);
+                return Images.Auto(p).ContinueWith(t => t.IsFaulted ? null : t.Result?.File);
+            });
             fileTask.ContinueWith(ft =>
             {
-                var f = ft.Result;
+                var f = ft.IsFaulted ? null : ft.Result;
                 if (f == null) return (f, (Image)null);
                 lock (thumbCache) if (thumbCache.TryGetValue(f, out var ci)) return (f, (Image)new Bitmap(ci));
                 return (f, (Image)Images.Thumb(f, 540));
             }, TaskScheduler.Default).ContinueWith(t =>
             {
-                var (file, img) = t.Result;
+                var (file, img) = t.IsFaulted ? (null, null) : t.Result;
                 if (gen != listGen || !cards.Items.Contains(c)) { img?.Dispose(); return; }
-                if (img == null) { c.Placeholder = "画像なし"; c.Refresh(); return; }
+                if (img == null) { c.Placeholder = file == null && gen == listGen ? "画像なし" : ""; c.Refresh(); return; }
                 lock (thumbCache) { if (!thumbCache.ContainsKey(file)) thumbCache[file] = new Bitmap(img); }
                 c.Image = img;
             }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -1092,7 +1107,7 @@ namespace GardenZukan
             settings.Theme = Theme.P.IsDark ? "dark" : "light";
             settings.Save();
             segTheme.Selected = Theme.P.IsDark ? 1 : 0;
-            RefreshCards();
+            RefreshCards(true);
         }
 
         void RestoreWindow()
