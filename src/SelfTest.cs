@@ -31,6 +31,11 @@ namespace GardenZukan
             Eq("照合: クレマチス プリンセスダイアナ", "clematis_texensis", Catalog.Match("クレマチス プリンセスダイアナ")?.Key);
             Eq("照合: ピエール・ドゥ・ロンサール", "climbrose", Catalog.Match("つるバラ ピエール・ドゥ・ロンサール 大苗")?.Key);
             Eq("照合: つる + アイスバーグ", "climbrose", Catalog.Match("つるバラ アイスバーグ")?.Key);
+            Eq("照合: ガイラルディア", "gaillardia", Catalog.Match("ガイラルディア グレープ センセーション")?.Key);
+            Eq("照合: ミューレンベルギア", "muhlenbergia", Catalog.Match("ミューレンベルギア ホワイト クラウド")?.Key);
+            Eq("照合: ロドデンドロン → シャクナゲ", "rhododendron", Catalog.Match("ロドデンドロン カッパーエバー")?.Key);
+            Eq("照合: ビバーナム", "viburnum", Catalog.Match("ビバーナム シナモミフォリウム")?.Key);
+            Eq("照合: 宿根キンギョソウ", "snapdragon", Catalog.Match("宿根キンギョソウ ブラック プリンス")?.Key);
             Eq("照合: グラハムトーマス", "shrubrose", Catalog.Match("イングリッシュローズ グラハム・トーマス")?.Key);
             Eq("照合: ひらがな", "olive", Catalog.Match("おりーぶ ルッカ")?.Key);
             Eq("照合: 全角英数", "eucalyptus", Catalog.Match("ユーカリ　グニー　１０．５ｃｍポット")?.Key);
