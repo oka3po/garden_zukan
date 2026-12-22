@@ -126,6 +126,8 @@ namespace GardenZukan
             taskList = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Top, Margin = new Padding(0) };
             lblSites = Ui.Heading("調べる");
             siteButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 4) };
+            carePool = new LabelPool(care, tips);
+            taskPool = new LabelPool(taskList, tips);
 
             foreach (var c in new Control[] { picHero, lblHeroCredit, lblName, lblSub, chips, meterHeat, meterCold, lblMonths, months,
                 lblGallery, gallery, btnCompare, Ui.Heading("手入れの記録"), lblCareSummary, careButtons, logList,
@@ -262,15 +264,46 @@ namespace GardenZukan
             AutoScrollPosition = new Point(0, 0);
         }
 
+        string sitesKey;
+        LabelPool carePool, taskPool;
+
+        /// <summary>植物を切り替えるたびにラベルを作り直すと遅いので、作ったラベルを使い回す</summary>
+        sealed class LabelPool
+        {
+            readonly Control host; readonly ToolTip tips;
+            readonly List<Label> labels = new List<Label>();
+            int used;
+            public LabelPool(Control host, ToolTip tips) { this.host = host; this.tips = tips; }
+            public void Begin() => used = 0;
+            public Label Next(string text, Font font, Color color, Padding margin)
+            {
+                Label l;
+                if (used < labels.Count) l = labels[used];
+                else
+                {
+                    l = new Label { AutoSize = true };
+                    l.Click += (s, e) => ((s as Control)?.Tag as Action)?.Invoke();
+                    labels.Add(l);
+                    host.Controls.Add(l);
+                }
+                used++;
+                l.Text = text; l.Font = font ?? host.Font; l.ForeColor = color; l.Margin = margin;
+                if (l.Tag != null) { l.Tag = null; l.Cursor = Cursors.Default; tips.SetToolTip(l, null); }
+                l.Visible = true;
+                return l;
+            }
+            public void End() { for (var i = used; i < labels.Count; i++) labels[i].Visible = false; }
+        }
+
         void BuildCare(Plant p, Catalog.Entry e)
         {
             care.SuspendLayout();
-            foreach (Control c in care.Controls.Cast<Control>().ToList()) { care.Controls.Remove(c); c.Dispose(); }
+            carePool.Begin();
             void Section(string head, string text)
             {
                 if (string.IsNullOrWhiteSpace(text)) return;
-                care.Controls.Add(new Label { Text = head, AutoSize = true, Font = Ui.F(9f, FontStyle.Bold), ForeColor = Theme.P.Accent, Margin = new Padding(2, 8, 3, 2) });
-                care.Controls.Add(new Label { Text = text, AutoSize = true, Margin = new Padding(2, 0, 3, 2), ForeColor = Theme.P.Text });
+                carePool.Next(head, Ui.F(9f, FontStyle.Bold), Theme.P.Accent, new Padding(2, 8, 3, 2));
+                carePool.Next(text, null, Theme.P.Text, new Padding(2, 0, 3, 2));
             }
             Section("この植物のこつ", e?.Tips);
             var genre = e?.Genre ?? p.Genre;
@@ -286,6 +319,7 @@ namespace GardenZukan
                 Section("冬越し", "お住まいの地域の最低気温（設定: " + Catalog.Temp(settings.WinterMin) + "）より寒さに弱い植物です。鉢植えなら軒下や室内へ、地植えなら不織布やマルチングで防寒しましょう。");
             if (p.Heat >= 1 && p.Heat <= 2)
                 Section("夏越し", "暑さが苦手な植物です。夏は西日を避けた風通しのよい半日陰で、鉢植えは地面からの照り返しを避けて管理しましょう。");
+            carePool.End();
             care.ResumeLayout(true);
         }
 
@@ -370,16 +404,22 @@ namespace GardenZukan
 
         void BuildSites(Plant p)
         {
-            foreach (Control c in siteButtons.Controls.Cast<Control>().ToList()) { siteButtons.Controls.Remove(c); c.Dispose(); }
-            foreach (var site in settings.Sites)
+            // ボタンはサイトの一覧が変わったときだけ作り直す（押したときに表示中の植物で調べる）
+            var key = string.Join("\n", settings.Sites.Select(x => x.Name + "\t" + x.Url));
+            if (key != sitesKey)
             {
-                var b = Ui.Button(site.Name);
-                b.Margin = new Padding(0, 0, 6, 6);
-                var url = site.For(p);
-                var isWiki = site.Url.Contains("wikipedia.org/wiki/{wiki}");
-                b.Click += (s, e) => Ui.OpenUrl(isWiki && wikiUrl != null ? wikiUrl : url);
-                tips.SetToolTip(b, "「" + p.DisplayName + "」を" + site.Name + "で調べる");
-                siteButtons.Controls.Add(b);
+                sitesKey = key;
+                foreach (Control c in siteButtons.Controls.Cast<Control>().ToList()) { siteButtons.Controls.Remove(c); c.Dispose(); }
+                foreach (var site in settings.Sites)
+                {
+                    var b = Ui.Button(site.Name);
+                    b.Margin = new Padding(0, 0, 6, 6);
+                    var isWiki = site.Url.Contains("wikipedia.org/wiki/{wiki}");
+                    var st = site;
+                    b.Click += (s, e) => { if (plant != null) Ui.OpenUrl(isWiki && wikiUrl != null ? wikiUrl : st.For(plant)); };
+                    tips.SetToolTip(b, "この植物を" + site.Name + "で調べる");
+                    siteButtons.Controls.Add(b);
+                }
             }
             lblSites.Visible = siteButtons.Visible = settings.Sites.Count > 0;
         }
@@ -649,39 +689,39 @@ namespace GardenZukan
         void BuildTasks()
         {
             var p = plant;
-            foreach (Control c in taskList.Controls.Cast<Control>().ToList()) { taskList.Controls.Remove(c); c.Dispose(); }
+            taskPool.Begin();
+            try { FillTasks(p); } finally { taskPool.End(); }
+        }
+
+        void FillTasks(Plant p)
+        {
             var now = DateTime.Today;
             if (!p.Alive)
             {
-                taskList.Controls.Add(new Label { Text = p.Status + "植物なので、作業は出しません", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(2, 0, 3, 4) });
+                taskPool.Next(p.Status + "植物なので、作業は出しません", null, Theme.P.Sub, new Padding(2, 0, 3, 4));
                 return;
             }
             var tasks = Calendar.For(p, settings)
                 .OrderBy(t => t.Months.Select(m => (m - now.Month + 12) % 12).DefaultIfEmpty(99).Min()).ToList();
             if (tasks.Count == 0)
             {
-                taskList.Controls.Add(new Label { Text = "図鑑に作業の時期がありません", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(2, 0, 3, 4) });
+                taskPool.Next("図鑑に作業の時期がありません", null, Theme.P.Sub, new Padding(2, 0, 3, 4));
                 return;
             }
             foreach (var t in tasks)
             {
                 var thisMonth = t.Months.Contains(now.Month);
                 var done = thisMonth && Calendar.Done(p, t, now.Year, now.Month);
-                var head = new Label
-                {
-                    Text = (thisMonth ? (done ? "✓ 今月済み  " : "● 今月  ") : "") + Catalog.Months(t.Months) + "  " + t.Kind,
-                    AutoSize = true, Font = Ui.F(9f, FontStyle.Bold), Margin = new Padding(2, 6, 3, 0),
-                    ForeColor = thisMonth ? (done ? Theme.P.Sub : Theme.P.Accent) : Theme.P.Text,
-                };
+                var head = taskPool.Next((thisMonth ? (done ? "✓ 今月済み  " : "● 今月  ") : "") + Catalog.Months(t.Months) + "  " + t.Kind,
+                    Ui.F(9f, FontStyle.Bold), thisMonth ? (done ? Theme.P.Sub : Theme.P.Accent) : Theme.P.Text, new Padding(2, 6, 3, 0));
                 if (thisMonth && !done)
                 {
-                    head.Cursor = Cursors.Hand;
-                    tips.SetToolTip(head, "クリックで「" + t.Kind + "」を今日の記録に入れます");
                     var kind = t.Kind;
-                    head.Click += (s, e) => QuickLog(kind);
+                    head.Cursor = Cursors.Hand;
+                    head.Tag = (Action)(() => QuickLog(kind));
+                    tips.SetToolTip(head, "クリックで「" + t.Kind + "」を今日の記録に入れます");
                 }
-                taskList.Controls.Add(head);
-                taskList.Controls.Add(new Label { Text = t.Text, AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(2, 0, 3, 2) });
+                taskPool.Next(t.Text, null, Theme.P.Sub, new Padding(2, 0, 3, 2));
             }
         }
 

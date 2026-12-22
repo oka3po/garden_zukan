@@ -154,7 +154,7 @@ namespace GardenZukan
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
             ((ToolStripMenuItem)addMenu.Items.Add("話して登録（いくつでもまとめて）…", null, (s, e) => AddByVoice())).ShortcutKeyDisplayString = "Ctrl+Shift+N";
-            addMenu.Items.Add("スマホから話して登録…", null, (s, e) => OpenPhone());
+            addMenu.Items.Add("スマホで使う（話して登録・水やり・写真）…", null, (s, e) => OpenPhone());
             addMenu.Items.Add("リストでまとめて追加…", null, (s, e) => AddList());
             btnAdd.Click += (s, e) => addMenu.Show(btnAdd, 0, btnAdd.Height);
             var importMenu = new ContextMenuStrip();
@@ -270,7 +270,7 @@ namespace GardenZukan
             var firstSteps = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.None, WrapContents = false, Margin = new Padding(0) };
             Button Step(string text, Action a, bool primary = false) { var b = Ui.Button(text, primary); b.Margin = new Padding(6, 0, 6, 0); b.Click += (s2, e2) => a(); return b; }
             firstSteps.Controls.Add(Step("🎤 話して登録", AddByVoice, true));
-            firstSteps.Controls.Add(Step("📱 スマホから話して登録", OpenPhone));
+            firstSteps.Controls.Add(Step("📱 スマホで登録", OpenPhone));
             firstSteps.Controls.Add(Step("リストから取り込む", () => AddList()));
             firstSteps.Controls.Add(Step("1 つ追加", AddPlant));
             emptyButtons = firstSteps;
@@ -914,6 +914,27 @@ namespace GardenZukan
                     lblStatus.Text = "スマホから: " + string.Join("。", parts);
                     return string.Join("。", parts);
                 })),
+                Plants = () => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)PhoneList),
+                Cover = id =>
+                {
+                    var p = (Plant)Invoke((Func<Plant>)(() => plants.FirstOrDefault(x => x.Id == id)));
+                    if (p == null) return null;
+                    var own = p.Photos.Select(Store.PhotoPath).FirstOrDefault(File.Exists);
+                    if (own != null) return own;
+                    try { var t = Images.Auto(p); return t.Wait(8000) ? t.Result?.File : null; } catch { return null; }
+                },
+                Log = (ids, kind) => (string)Invoke((Func<string>)(() => PhoneLog(ids, kind))),
+                AddPhoto = (id, file, when) => (string)Invoke((Func<string>)(() =>
+                {
+                    var p = plants.FirstOrDefault(x => x.Id == id);
+                    if (p == null) return PhoneServer.NotFound;
+                    p.Photos.Add(Store.ImportPhoto(p, file, when));
+                    Save();
+                    UpdateCard(p);
+                    if (current == p) detail.ShowPlant(p);
+                    lblStatus.Text = "スマホから: " + Quoted(p) + "に写真を入れました";
+                    return Quoted(p) + "に写真を入れました（" + p.Photos.Count + " 枚目）";
+                })),
             };
             try { srv.Start(); }
             catch (SocketException ex)
@@ -923,6 +944,55 @@ namespace GardenZukan
             }
             phoneServer = srv;
             return null;
+        }
+
+        /// <summary>スマホの一覧に出す内容</summary>
+        Dictionary<string, object> PhoneList()
+        {
+            var today = DateTime.Today;
+            var todayKey = today.ToString("yyyy-MM-dd");
+            string Loc(Plant p) => p.Location != "" ? p.Location : p.OnMap ? settings.Maps.FirstOrDefault(m => m.Id == p.MapId)?.Name ?? "" : "";
+            var list = plants.OrderBy(p => p.Alive ? 0 : 1).ThenBy(p => p.Name, StringComparer.CurrentCulture).ThenBy(p => p.Cultivar, StringComparer.CurrentCulture).Select(p =>
+            {
+                var water = p.LastLog("水やり")?.When ?? DateTime.MinValue;
+                var warn = !p.Alive ? p.Status : p.Cold.HasValue && p.Cold.Value > settings.WinterMin ? "冬越しに注意" : p.Heat >= 1 && p.Heat <= 2 ? "夏越しに注意" : "";
+                return (object)new Dictionary<string, object>
+                {
+                    ["id"] = p.Id, ["name"] = p.Name, ["cultivar"] = p.Cultivar, ["genre"] = p.Genre, ["location"] = Loc(p), ["alive"] = p.Alive,
+                    ["photos"] = p.Photos.Count,
+                    ["water"] = water == DateTime.MinValue ? "" : water == today ? "今日" : water == today.AddDays(-1) ? "昨日" : (today - water).TotalDays < 300 ? water.ToString("M/d") : water.ToString("yyyy/M/d"),
+                    ["waterToday"] = water == today,
+                    ["feedToday"] = p.Logs.Any(l => l.Kind == "肥料" && l.When == today),
+                    ["bloomToday"] = p.Blooms.Contains(todayKey),
+                    ["warn"] = warn,
+                };
+            }).ToList();
+            var locs = plants.Where(p => p.Alive).Select(Loc).Where(x => x != "").GroupBy(x => x).OrderByDescending(g => g.Count()).Select(g => (object)g.Key).ToList();
+            return new Dictionary<string, object> { ["plants"] = list, ["locations"] = locs };
+        }
+
+        /// <summary>文の中で植物を示す（品種名があれば アジサイ「アナベル」、なければ「ミモザ」）</summary>
+        static string Quoted(Plant p) => p.Cultivar == "" ? "「" + p.Name + "」" : p.DisplayName;
+
+        /// <summary>スマホから水やりなどをまとめて記録する</summary>
+        string PhoneLog(List<string> ids, string kind)
+        {
+            var today = DateTime.Today;
+            var hit = plants.Where(p => ids.Contains(p.Id)).ToList();
+            if (hit.Count == 0) return PhoneServer.NotFound;
+            foreach (var p in hit)
+            {
+                if (kind == "咲いた") { var k = today.ToString("yyyy-MM-dd"); if (!p.Blooms.Contains(k)) p.Blooms.Add(k); }
+                else if (!p.Logs.Any(l => l.Kind == kind && l.When == today)) p.AddLog(kind, today);
+            }
+            Save();
+            foreach (var p in hit) UpdateCard(p);
+            if (current != null && hit.Contains(current)) detail.ShowPlant(current);
+            RefreshNav();
+            var what = kind == "咲いた" ? "咲いたこと" : kind;
+            var msg = (hit.Count == 1 ? Quoted(hit[0]) : hit.Count + " 件") + "の" + what + "を記録しました";
+            lblStatus.Text = "スマホから: " + msg;
+            return msg;
         }
 
         void StopPhone()

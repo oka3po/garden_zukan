@@ -31,6 +31,14 @@ namespace GardenZukan
         /// <summary>登録して、結果の文を返す</summary>
         public Func<List<Candidate>, string> Add;
         public Func<IList<string>> Genres;
+        /// <summary>一覧（plants: id, name, cultivar, genre, location, alive, water, waterToday, bloomToday, feedToday, warn / locations）</summary>
+        public Func<Dictionary<string, object>> Plants;
+        /// <summary>植物の表紙の画像ファイル（なければ null。ほかのスレッドから呼ばれる）</summary>
+        public Func<string, string> Cover;
+        /// <summary>まとめて記録する（ids, 種類: 水やり・肥料・咲いた）。結果の文を返す</summary>
+        public Func<List<string>, string, string> Log;
+        /// <summary>写真を植物のギャラリーに入れる（id, 一時ファイル, 撮った日時）。結果の文を返す</summary>
+        public Func<string, string, DateTime, string> AddPhoto;
         /// <summary>スマホから登録したとき（ほかのスレッドから呼ばれる）</summary>
         public event Action<string> Logged;
 
@@ -85,8 +93,10 @@ namespace GardenZukan
                     var stream = c.GetStream();
                     var remote = (c.Client.RemoteEndPoint as IPEndPoint)?.Address;
                     if (remote == null || !IsHomeNetwork(remote)) { Send(stream, 403, "text/plain", "forbidden"); return; }
-                    if (!ReadRequest(stream, out var method, out var path, out var body)) return;
-                    path = path.Split('?')[0];
+                    if (!ReadRequest(stream, out var method, out var fullPath, out var raw)) return;
+                    var path = fullPath.Split('?')[0];
+                    var query = fullPath.Contains("?") ? fullPath.Substring(fullPath.IndexOf('?') + 1) : "";
+                    var body = raw.Length > 128 * 1024 ? "" : Encoding.UTF8.GetString(raw);
                     var root = "/" + token;
                     if (method == "GET" && (path == root || path == root + "/"))
                         Send(stream, 200, "text/html", Page.Replace("__GENRES__", Json.Serialize(Genres().Cast<object>().ToList()).Replace("</", "<\\/")));
@@ -104,11 +114,119 @@ namespace GardenZukan
                     }
                     else if (method == "GET" && path == root + "/icon.svg")
                         Send(stream, 200, "image/svg+xml", Icon);
+                    else if (method == "GET" && path == root + "/plants" && Plants != null)
+                        Send(stream, 200, "application/json", Json.Serialize(Plants()));
+                    else if (method == "GET" && path.StartsWith(root + "/thumb/") && Cover != null)
+                    {
+                        var jpeg = Thumb(path.Substring((root + "/thumb/").Length));
+                        if (jpeg == null) Send(stream, 404, "text/plain", "no image");
+                        else Send(stream, 200, "image/jpeg", jpeg, "private, max-age=600");
+                    }
+                    else if (method == "POST" && path == root + "/log" && Log != null)
+                    {
+                        string msg;
+                        try
+                        {
+                            var d = Json.Parse(body) as Dictionary<string, object>;
+                            var ids = (d?["ids"] as List<object>)?.Select(x => Convert.ToString(x)).Where(x => !string.IsNullOrEmpty(x)).Take(500).ToList() ?? new List<string>();
+                            var kind = Convert.ToString(d?["kind"]);
+                            if (ids.Count == 0 || !LogKinds.Contains(kind)) { SendError(stream, "記録する植物か種類がありません"); return; }
+                            msg = Log(ids, kind);
+                            if (msg == NotFound) { SendError(stream, msg); return; }
+                        }
+                        catch (Exception ex) { SendError(stream, "うまく受け取れませんでした（" + ex.GetType().Name + "）"); return; }
+                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["message"] = msg }));
+                    }
+                    else if (method == "POST" && path.StartsWith(root + "/photo/") && AddPhoto != null)
+                    {
+                        var tmp = SaveImage(raw);
+                        if (tmp == null) { SendError(stream, "画像を読めませんでした"); return; }
+                        try
+                        {
+                            var when = DateTime.Now;
+                            var m = Regex.Match(query, @"(?:^|&)t=(\d{10,13})");
+                            if (m.Success && long.TryParse(m.Groups[1].Value, out var ms))
+                            {
+                                var t = DateTimeOffset.FromUnixTimeMilliseconds(m.Groups[1].Value.Length == 10 ? ms * 1000 : ms).LocalDateTime;
+                                if (t.Year >= 2000 && t <= DateTime.Now.AddDays(1)) when = t;
+                            }
+                            var msg = AddPhoto(path.Substring((root + "/photo/").Length), tmp, when);
+                            if (msg == NotFound) { SendError(stream, msg); return; }
+                            Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["message"] = msg }));
+                        }
+                        finally { try { File.Delete(tmp); } catch { } }
+                    }
+                    else if (method == "POST" && path == root + "/tag")
+                    {
+                        if (!Ocr.Available) { SendError(stream, "このパソコンでは写真の文字を読めません（Windows 10 / 11 の文字認識を使います）。名前を話して登録してください"); return; }
+                        var tmp = SaveImage(raw);
+                        if (tmp == null) { SendError(stream, "画像を読めませんでした"); return; }
+                        string text;
+                        try { text = Ocr.ReadAsync(tmp).Result; } finally { try { File.Delete(tmp); } catch { } }
+                        var lines = TagChoices(text);
+                        if (lines.Count == 0) { SendError(stream, "文字を読み取れませんでした。名札が大きく写るように撮り直すか、名前を話してください"); return; }
+                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["lines"] = lines.Cast<object>().ToList() }));
+                    }
                     else
-                        Send(stream, 404, "text/plain; charset=utf-8", "アドレスが違います。パソコンのアプリの「スマホから話して登録」の QR コードを読み取ってください。");
+                        Send(stream, 404, "text/plain; charset=utf-8", "アドレスが違います。パソコンのアプリの「追加」→「スマホで使う」の QR コードを読み取ってください。");
                 }
                 catch (Exception) { }
             }
+        }
+
+        public const string NotFound = "植物が見つかりません（パソコンで消されたかもしれません）。一覧を開き直してください";
+        public static readonly string[] LogKinds = { "水やり", "肥料", "咲いた" };
+        static readonly SemaphoreSlim bigWork = new SemaphoreSlim(2);
+
+        static void SendError(Stream s, string message) =>
+            Send(s, 400, "application/json", Json.Serialize(new Dictionary<string, object> { ["error"] = message }));
+
+        /// <summary>送られてきた画像を確かめて一時ファイルにする（画像でなければ null）</summary>
+        static string SaveImage(byte[] raw)
+        {
+            if (raw == null || raw.Length < 100) return null;
+            bigWork.Wait();
+            try
+            {
+                using (var ms = new MemoryStream(raw))
+                using (var img = Image.FromStream(ms, false, false))
+                    if (img.Width < 8 || img.Height < 8) return null;
+                var tmp = Path.Combine(Path.GetTempPath(), "garden_phone_" + Guid.NewGuid().ToString("N") + ".jpg");
+                File.WriteAllBytes(tmp, raw);
+                return tmp;
+            }
+            catch { return null; }
+            finally { bigWork.Release(); }
+        }
+
+        byte[] Thumb(string id)
+        {
+            var file = Cover(id);
+            if (file == null || !File.Exists(file)) return null;
+            bigWork.Wait();
+            try
+            {
+                using (var bmp = Images.Thumb(file, 240))
+                using (var ms = new MemoryStream())
+                {
+                    if (bmp == null) return null;
+                    var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(x => x.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+                    var ps = new System.Drawing.Imaging.EncoderParameters(1);
+                    ps.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+                    bmp.Save(ms, codec, ps);
+                    return ms.ToArray();
+                }
+            }
+            catch { return null; }
+            finally { bigWork.Release(); }
+        }
+
+        /// <summary>名札の写真の文字から、植物名らしい行を上から（最大 6 行）</summary>
+        public static List<string> TagChoices(string ocrText)
+        {
+            return Extract.TagLines(ocrText ?? "")
+                .Where(l => l.Length <= 40 && Regex.IsMatch(l, @"[\p{IsKatakana}\p{IsCJKUnifiedIdeographs}A-Za-z]{2,}"))
+                .Take(6).ToList();
         }
 
         string DoAdd(string body)
@@ -132,9 +250,12 @@ namespace GardenZukan
             return msg;
         }
 
-        static bool ReadRequest(NetworkStream s, out string method, out string path, out string body)
+        /// <summary>写真を受け取るときの大きさの上限（スマホで縮めてから送る）</summary>
+        public const int MaxUpload = 12 * 1024 * 1024;
+
+        static bool ReadRequest(NetworkStream s, out string method, out string path, out byte[] body)
         {
-            method = path = body = "";
+            method = path = ""; body = new byte[0];
             var buf = new MemoryStream();
             var one = new byte[4096];
             var headerEnd = -1;
@@ -159,7 +280,8 @@ namespace GardenZukan
                 var m = Regex.Match(l, @"^content-length:\s*(\d+)", RegexOptions.IgnoreCase);
                 if (m.Success) len = int.Parse(m.Groups[1].Value);
             }
-            if (len > 64 * 1024) return false;
+            var isUpload = Regex.IsMatch(path, @"/(photo/[^/]+|tag)$");
+            if (len > (isUpload ? MaxUpload : 64 * 1024)) return false;
             var bodyBytes = new MemoryStream();
             bodyBytes.Write(all, headerEnd + 4, all.Length - headerEnd - 4);
             while (bodyBytes.Length < len)
@@ -168,7 +290,7 @@ namespace GardenZukan
                 if (n <= 0) break;
                 bodyBytes.Write(one, 0, n);
             }
-            body = Encoding.UTF8.GetString(bodyBytes.ToArray());
+            body = bodyBytes.ToArray();
             return true;
         }
 
@@ -185,11 +307,15 @@ namespace GardenZukan
 
         static void Send(Stream s, int code, string type, string text)
         {
-            var body = Encoding.UTF8.GetBytes(text);
             if (!type.Contains("charset")) type += "; charset=utf-8";
+            Send(s, code, type, Encoding.UTF8.GetBytes(text));
+        }
+
+        static void Send(Stream s, int code, string type, byte[] body, string cache = "no-store")
+        {
             var status = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : "Not Found";
             var head = "HTTP/1.1 " + code + " " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + body.Length +
-                "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
+                "\r\nCache-Control: " + cache + "\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
             var h = Encoding.ASCII.GetBytes(head);
             s.Write(h, 0, h.Length);
             s.Write(body, 0, body.Length);
@@ -250,44 +376,82 @@ namespace GardenZukan
 <html lang=""ja""><head><meta charset=""utf-8"">
 <meta name=""viewport"" content=""width=device-width,initial-scale=1,viewport-fit=cover"">
 <meta name=""theme-color"" content=""#1b2a20""><meta name=""apple-mobile-web-app-capable"" content=""yes"">
-<meta name=""apple-mobile-web-app-title"" content=""話して登録"">
+<meta name=""apple-mobile-web-app-title"" content=""ガーデニング図鑑"">
 <link rel=""icon"" href=""icon.svg""><link rel=""apple-touch-icon"" href=""icon.svg"">
-<title>話して登録 - ガーデニング図鑑</title>
+<title>ガーデニング図鑑</title>
 <style>
-:root{--bg:#141a16;--panel:#1d2620;--line:#2c3a30;--text:#e8efe9;--sub:#9fb2a4;--accent:#5fbf7f;--amber:#e0a84a;--dim:#6d7d71}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,'Hiragino Sans','Noto Sans JP',sans-serif;padding:16px 14px calc(24px + env(safe-area-inset-bottom))}
-h1{font-size:20px;margin:0 0 4px}p.note{color:var(--sub);font-size:13px;margin:0 0 12px}
+:root{--bg:#141a16;--panel:#1d2620;--line:#2c3a30;--text:#e8efe9;--sub:#9fb2a4;--accent:#5fbf7f;--amber:#e0a84a;--red:#e07a6a;--blue:#6aaee0;--dim:#6d7d71}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,'Hiragino Sans','Noto Sans JP',sans-serif;padding:0 14px calc(24px + env(safe-area-inset-bottom))}
+.tabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:var(--bg);padding:calc(10px + env(safe-area-inset-top)) 0 10px;margin-bottom:4px}
+.tabs button{flex:1;font:bold 15px inherit;font-family:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--sub)}
+.tabs button.on{background:var(--accent);border-color:var(--accent);color:#0d1a12}
+h1{font-size:19px;margin:6px 0 4px}p.note{color:var(--sub);font-size:13px;margin:0 0 12px}
 textarea{width:100%;min-height:110px;font:18px/1.5 inherit;font-family:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;resize:vertical}
-textarea:focus{outline:2px solid var(--accent);border-color:transparent}
+textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transparent}
 .items{margin:12px 0;display:flex;flex-direction:column;gap:8px}
 .item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;grid-template-columns:32px 1fr;gap:6px 8px;align-items:center}
 .item.off{opacity:.55}.item input[type=checkbox]{width:24px;height:24px;accent-color:var(--accent)}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:6px}.fields input,.fields select{width:100%;font:15px inherit;font-family:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px}
 .fields select{grid-column:1/3}.entry{grid-column:2;font-size:13px;color:var(--accent)}.entry.none{color:var(--dim)}.entry.dup{color:var(--amber)}
-button{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));box-shadow:0 4px 18px #0008;width:100%;font:bold 18px inherit;font-family:inherit;padding:14px;border:0;border-radius:12px;background:var(--accent);color:#0d1a12}
-button:disabled{background:var(--line);color:var(--dim)}
-.msg{margin:12px 0;padding:10px 12px;border-radius:10px;background:#21402c;color:#cfeed9;font-size:14px;display:none}.msg.err{background:#4a2323;color:#f3cccc}
+.big{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));box-shadow:0 4px 18px #0008;width:100%;font:bold 18px inherit;font-family:inherit;padding:14px;border:0;border-radius:12px;background:var(--accent);color:#0d1a12}
+.big:disabled{background:var(--line);color:var(--dim)}
+.sub{width:100%;margin-top:10px;font:15px inherit;font-family:inherit;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.choices{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.choices button{font:14px inherit;font-family:inherit;padding:6px 10px;border-radius:16px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.msg{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:9;padding:10px 12px;border-radius:10px;background:#21402c;color:#cfeed9;font-size:14px;display:none;box-shadow:0 4px 18px #000a}.msg.err{background:#4a2323;color:#f3cccc}
 .hist{margin-top:16px;color:var(--sub);font-size:13px}.hist div{padding:4px 0;border-top:1px solid var(--line)}
+.search{width:100%;font:16px inherit;font-family:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+.locs{display:flex;gap:6px;overflow-x:auto;padding:8px 0;scrollbar-width:none}.locs::-webkit-scrollbar{display:none}
+.locs button{flex:none;font:14px inherit;font-family:inherit;padding:6px 12px;border-radius:16px;border:1px solid var(--line);background:var(--panel);color:var(--sub)}.locs button.on{background:#21402c;border-color:var(--accent);color:var(--text)}
+.bulk{display:none;width:100%;margin:2px 0 8px;font:bold 15px inherit;font-family:inherit;padding:10px;border-radius:10px;border:1px solid var(--blue);background:#1b2c3a;color:#d6eaf8}
+.count{color:var(--sub);font-size:13px;margin:2px 0 6px}
+.row{display:grid;grid-template-columns:56px 1fr auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.row.dead{opacity:.5}.thumb{width:56px;height:56px;border-radius:10px;background:var(--panel) center/cover no-repeat;display:flex;align-items:center;justify-content:center;font-size:24px}
+.nm{font-weight:600;line-height:1.3;word-break:break-all}.nm small{font-weight:400;color:var(--sub)}.meta{font-size:12px;color:var(--sub)}.meta .w{color:var(--amber)}
+.acts{display:flex;gap:6px}.acts button{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:19px;color:var(--text);padding:0}
+.acts button.done{background:#1b2c3a;border-color:var(--blue)}.acts button.bloom.done{background:#3a2232;border-color:#d77fb0}
+.empty{color:var(--sub);text-align:center;padding:30px 0}
+[hidden]{display:none!important}
 </style></head><body>
-<h1>🌱 話して登録</h1>
-<p class=""note"">入力欄をタップして、キーボードの <b>🎤 マイク</b>で「アジサイのアナベルと、バラのアイスバーグと、ミモザ」のように話してください。「と」「、」「それから」で区切ると、いくつでもまとめて登録できます。植物名・品種名・ジャンルは自動で入ります。</p>
-<textarea id=""t"" maxlength=""2000"" placeholder=""ここをタップしてマイクで話す"" autofocus></textarea>
+<div class=""tabs""><button id=""tabAdd"" class=""on"">🎤 登録</button><button id=""tabList"">🌿 一覧・水やり</button></div>
+<section id=""pAdd"">
+<h1>話して登録</h1>
+<p class=""note"">入力欄をタップして、キーボードの <b>🎤 マイク</b>で「アジサイのアナベルと、バラのアイスバーグと、ミモザ」のように話してください。「と」「、」で区切ると、いくつでもまとめて登録できます。</p>
+<textarea id=""t"" maxlength=""2000"" placeholder=""ここをタップしてマイクで話す""></textarea>
+<button class=""sub"" id=""tagBtn"">📷 名札・商品タグを撮って登録</button>
+<div class=""choices"" id=""choices""></div>
 <div class=""items"" id=""items""></div>
-<button id=""add"" disabled>登録する</button>
-<div class=""msg"" id=""msg""></div>
+<button class=""big"" id=""add"" disabled>登録する</button>
 <div class=""hist"" id=""hist""></div>
+</section>
+<section id=""pList"" hidden>
+<input class=""search"" id=""q"" type=""search"" placeholder=""名前でさがす"">
+<div class=""locs"" id=""locs""></div>
+<button class=""bulk"" id=""bulk""></button>
+<div class=""count"" id=""count""></div>
+<div id=""rows""></div>
+</section>
+<div class=""msg"" id=""msg""></div>
+<input type=""file"" id=""tagFile"" accept=""image/*"" capture=""environment"" hidden>
+<input type=""file"" id=""photoFile"" accept=""image/*"" hidden>
 <script>
 const base=location.pathname.replace(/\/$/,''),genres=__GENRES__;
-const t=document.getElementById('t'),box=document.getElementById('items'),btn=document.getElementById('add'),msg=document.getElementById('msg'),hist=document.getElementById('hist');
-let items=[],timer=null,seq=0;
-function show(text,err){msg.textContent=text;msg.className='msg'+(err?' err':'');msg.style.display='block'}
+const $=id=>document.getElementById(id);
+const t=$('t'),box=$('items'),btn=$('add'),msg=$('msg'),hist=$('hist');
+let items=[],timer=null,seq=0,msgTimer=null;
+function show(text,err){msg.textContent=text;msg.className='msg'+(err?' err':'');msg.style.display='block';clearTimeout(msgTimer);msgTimer=setTimeout(()=>msg.style.display='none',err?7000:3500)}
 const offline='パソコンのアプリにつながりません。パソコンでガーデニング図鑑が起動しているか、スマホが同じ Wi-Fi につながっているか確かめてください。';
+async function api(path,opt){const r=await fetch(base+path,opt);const j=await r.json();if(j.error)throw new Error(j.error);return j}
+function fail(e){show(e instanceof TypeError?offline:e.message,true)}
+// ---- タブ
+function tab(list){$('pAdd').hidden=list;$('pList').hidden=!list;$('tabAdd').classList.toggle('on',!list);$('tabList').classList.toggle('on',list);if(list)loadList();history.replaceState(null,'',list?'#list':'#')}
+$('tabAdd').onclick=()=>tab(false);$('tabList').onclick=()=>tab(true);
+// ---- 話して登録
 t.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(preview,450)});
 async function preview(){
   const text=t.value.trim(),my=++seq;
   if(!text){items=[];render();return}
-  try{const r=await fetch(base+'/parse',{method:'POST',body:text});const j=await r.json();if(my!==seq)return;if(j.error){show(j.error,true);return}items=j.items.map(x=>Object.assign(x,{on:!x.dup}));render()}
-  catch(e){show(offline,true)}
+  try{const j=await api('/parse',{method:'POST',body:text});if(my!==seq)return;items=j.items.map(x=>Object.assign(x,{on:!x.dup}));render()}
+  catch(e){fail(e)}
 }
 function render(){
   box.innerHTML='';
@@ -312,13 +476,71 @@ btn.onclick=async()=>{
   if(!list.length)return;
   btn.disabled=true;
   try{
-    const r=await fetch(base+'/add',{method:'POST',body:JSON.stringify({items:list})});const j=await r.json();
-    if(j.error){show(j.error,true);btn.disabled=false;return}
+    const j=await api('/add',{method:'POST',body:JSON.stringify({items:list})});
     show('✓ '+j.message+'。続けて次を話せます。');
     const h=document.createElement('div');h.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+'  '+list.map(x=>x.name+(x.cultivar?'「'+x.cultivar+'」':'')).join('、');hist.prepend(h);
-    t.value='';items=[];render();t.focus();
-  }catch(e){show(offline,true);btn.disabled=false}
+    t.value='';items=[];render();$('choices').innerHTML='';listData=null;
+  }catch(e){fail(e);btn.disabled=false}
 };
+// ---- 写真を小さくして送る（スマホの写真は大きいので）
+function shrink(file,max){return new Promise((ok,ng)=>{const u=URL.createObjectURL(file),img=new Image();
+  img.onload=()=>{const s=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(u);c.toBlob(b=>b?ok(b):ng(new Error('画像を読めませんでした')),'image/jpeg',.85)};
+  img.onerror=()=>{URL.revokeObjectURL(u);ng(new Error('画像を読めませんでした'))};img.src=u})}
+// ---- 名札を撮って登録
+$('tagBtn').onclick=()=>$('tagFile').click();
+$('tagFile').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  show('名札の文字を読んでいます…');
+  try{
+    const j=await api('/tag',{method:'POST',body:await shrink(f,2000)});
+    const ch=$('choices');ch.innerHTML='';
+    t.value=j.lines[0];preview();
+    if(j.lines.length>1){j.lines.forEach(l=>{const b=document.createElement('button');b.textContent=l;b.onclick=()=>{t.value=l;preview()};ch.appendChild(b)})}
+    show(j.lines.length>1?'読み取りました。違うときは下の候補をタップするか、直してください':'読み取りました。確かめて登録してください');
+  }catch(e){fail(e)}
+};
+// ---- 一覧・水やり
+let listData=null,loc='',photoFor=null;
+async function loadList(){try{listData=await api('/plants');drawLocs();drawRows()}catch(e){fail(e)}}
+function drawLocs(){const box=$('locs');box.innerHTML='';['',...listData.locations].forEach(l=>{const b=document.createElement('button');b.textContent=l||'すべて';b.className=l===loc?'on':'';b.onclick=()=>{loc=l;drawLocs();drawRows()};box.appendChild(b)})}
+function visible(){const q=$('q').value.trim().toLowerCase();return listData.plants.filter(p=>(!loc||p.location===loc)&&(!q||(p.name+' '+p.cultivar+' '+p.genre+' '+p.location).toLowerCase().includes(q)))}
+$('q').addEventListener('input',()=>listData&&drawRows());
+function drawRows(){
+  const rows=$('rows'),vis=visible();rows.innerHTML='';
+  $('count').textContent=vis.length+' 種類';
+  const alive=vis.filter(p=>p.alive&&!p.waterToday);const bulk=$('bulk');
+  bulk.style.display=loc&&alive.length>1?'block':'none';bulk.textContent='💧 「'+loc+'」の '+alive.length+' 件にまとめて水やり';
+  bulk.onclick=()=>log(alive.map(p=>p.id),'水やり');
+  if(!vis.length){rows.innerHTML='<div class=""empty"">当てはまる植物がありません</div>';return}
+  vis.forEach(p=>{
+    const r=document.createElement('div');r.className='row'+(p.alive?'':' dead');
+    const th=document.createElement('div');th.className='thumb';th.textContent='🌱';
+    const im=new Image();im.onload=()=>{th.textContent='';th.style.backgroundImage='url('+im.src+')'};
+    io.observe(th);th._src=base+'/thumb/'+encodeURIComponent(p.id)+'?n='+p.photos;th._img=im;
+    const tx=document.createElement('div');
+    const nm=document.createElement('div');nm.className='nm';nm.textContent=p.name;if(p.cultivar){const s=document.createElement('small');s.textContent=' '+p.cultivar;nm.appendChild(s)}
+    const mt=document.createElement('div');mt.className='meta';
+    mt.textContent=[p.location,p.water?'💧 '+p.water:'💧 記録なし'].filter(x=>x).join(' · ');
+    if(p.warn){const w=document.createElement('span');w.className='w';w.textContent=' · '+p.warn;mt.appendChild(w)}
+    tx.append(nm,mt);
+    const a=document.createElement('div');a.className='acts';
+    if(p.alive){
+      a.append(act('💧',p.waterToday,'',()=>log([p.id],'水やり'),'水やり'),act('✿',p.bloomToday,'bloom',()=>log([p.id],'咲いた'),'今日咲いた'));
+    }
+    a.append(act('📷',false,'',()=>{photoFor=p;$('photoFile').click()},'写真を入れる'));
+    r.append(th,tx,a);rows.appendChild(r);
+  });
+}
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){io.unobserve(e.target);e.target._img.src=e.target._src}}),{rootMargin:'200px'});
+function act(icon,done,cls,fn,label){const b=document.createElement('button');b.textContent=icon;b.className=(cls+' '+(done?'done':'')).trim();b.setAttribute('aria-label',label);b.title=label;b.onclick=fn;return b}
+async function log(ids,kind){try{const j=await api('/log',{method:'POST',body:JSON.stringify({ids,kind})});show('✓ '+j.message);await loadList()}catch(e){fail(e)}}
+$('photoFile').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';const p=photoFor;if(!f||!p)return;
+  show('写真を送っています…');
+  try{const j=await api('/photo/'+encodeURIComponent(p.id)+'?t='+(f.lastModified||Date.now()),{method:'POST',body:await shrink(f,2400)});show('✓ '+j.message);await loadList()}catch(e){fail(e)}
+};
+if(location.hash==='#list')tab(true);
 </script></body></html>";
     }
 
@@ -344,15 +566,15 @@ btn.onclick=async()=>{
             this.start = start;
             this.stop = stop;
             this.server = server;
-            Ui.Setup(this, "スマホから話して登録", new Size(620, 820));
+            Ui.Setup(this, "スマホで使う（話して登録・一覧・水やり・写真）", new Size(620, 840));
             var p = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16, 12, 16, 4) };
-            var note = Ui.Note("スマホのブラウザで、話して植物を登録できます。スマホの QR コードの読み取り（カメラ）で下のコードを読むと、登録のページが開きます。\n" +
+            var note = Ui.Note("スマホのブラウザで、話して植物を登録したり、庭で一覧を見て水やり・咲いた日を記録したり、撮った写真をギャラリーに入れたりできます。名札を撮って登録もできます。スマホの QR コードの読み取り（カメラ）で下のコードを読むと、ページが開きます。\n" +
                 "・スマホとこのパソコンが同じ Wi-Fi（家のネットワーク）につながっていて、このアプリが起動している間だけ使えます。\n" +
                 "・ページを開いたら、キーボードのマイクで話します。ホーム画面に追加しておくと、次からすぐ開けます。\n" +
                 "・初めて受け付けを始めるとき、Windows のファイアウォールの確認が出たら「プライベート ネットワーク」で許可してください。");
             note.MaximumSize = new Size(570, 0);
             p.Controls.Add(note);
-            chkOn = new CheckBox { Text = "スマホからの登録を受け付ける（このアプリが起動している間）", AutoSize = true, Checked = settings.PhoneOn, Margin = new Padding(3, 8, 3, 6) };
+            chkOn = new CheckBox { Text = "スマホから使えるようにする（このアプリが起動している間）", AutoSize = true, Checked = settings.PhoneOn, Margin = new Padding(3, 8, 3, 6) };
             chkOn.CheckedChanged += (s, e) => Toggle();
             p.Controls.Add(chkOn);
             lblState = new Label { AutoSize = true, MaximumSize = new Size(570, 0), ForeColor = Theme.P.Sub, Margin = new Padding(3, 0, 3, 6) };

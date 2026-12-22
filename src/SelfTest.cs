@@ -291,6 +291,14 @@ namespace GardenZukan
                 }
             }
 
+            // スマホ: 名札の写真の文字から植物名らしい行
+            {
+                var choices = PhoneServer.TagChoices("株式会社〇〇園芸\n価格 598円\nクレマチス\nプリンセス ダイアナ\n日当たりのよい場所で育ててください\n4 901234 567890");
+                Eq("スマホ名札: 植物名が先頭", "クレマチス", choices.FirstOrDefault());
+                Eq("スマホ名札: 数字だけの行は出さない", false, choices.Any(x => x.StartsWith("4 9")));
+                Eq("スマホ名札: 空", 0, PhoneServer.TagChoices(null).Count);
+            }
+
             // 壊れたデータ: 控えから戻し、良い控えを壊れたもので上書きしない
             {
                 var dirBefore = Store.Dir; var localBefore = Store.LocalDir; var problemBefore = Store.LoadProblem;
