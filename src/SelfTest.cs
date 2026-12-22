@@ -44,6 +44,12 @@ namespace GardenZukan
                 Eq("話して登録: 続けて言った品種", "アジサイ=アナベル", Spoken("アジサイアナベル"));
                 Eq("話して登録: ローズマリーは分けない", "ローズマリー", Spoken("ローズマリー"));
                 Eq("話して登録: 空", "", Spoken("登録して"));
+                Eq("スマホ: 家のネットワーク 192.168", true, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("192.168.1.5")));
+                Eq("スマホ: Tailscale", true, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("100.101.2.3")));
+                Eq("スマホ: 外のアドレスは断る", false, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("8.8.8.8")));
+                Eq("スマホ: 合言葉は 12 文字", 12, PhoneServer.NewToken().Length);
+                Eq("QR: 型番 3（29 マス）", 29, Qr.Encode("http://192.168.1.23:8765/abcdefghijkm").GetLength(0));
+                Eq("QR: 長すぎるときは作らない", true, Qr.Encode(new string('x', 200)) == null);
             }
             Eq("照合: グラハムトーマス", "shrubrose", Catalog.Match("イングリッシュローズ グラハム・トーマス")?.Key);
             Eq("照合: ひらがな", "olive", Catalog.Match("おりーぶ ルッカ")?.Key);

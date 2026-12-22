@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -36,6 +37,7 @@ namespace GardenZukan
         public bool JustUpdated;   // 更新して起動し直したところ
         Button btnUpdate;          // 新しい版があるときだけ出る
         ReleaseInfo newRelease;
+        PhoneServer phoneServer;
 
         // 左の一覧で選んでいるもの
         string filterKind = "genre";      // genre / cold / heat / month / source
@@ -99,6 +101,7 @@ namespace GardenZukan
                 var syncTimer = new Timer { Interval = 60_000 };
                 syncTimer.Tick += (s2, e2) => { if (WindowState != FormWindowState.Minimized) PullOtherPc(); };
                 syncTimer.Start();
+                if (settings.PhoneOn && StartPhone() is string phoneErr) lblStatus.Text = "スマホからの登録を始められませんでした: " + phoneErr;
                 if (settings.UpdateCheck && !Images.Offline) BeginInvoke((Action)(() => CheckUpdate(false)));   // 起動するたびに確かめる
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
@@ -109,6 +112,7 @@ namespace GardenZukan
             weatherTimer.Tick += (s, e) => LoadWeather();
             weatherTimer.Start();
             FormClosing += (s, e) => SaveWindow();
+            FormClosed += (s, e) => StopPhone();
             KeyDown += OnKey;
             searchTimer.Tick += (s, e) => { searchTimer.Stop(); searchText = txtSearch.Text.Trim(); RefreshCards(); };
         }
@@ -148,6 +152,7 @@ namespace GardenZukan
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
             ((ToolStripMenuItem)addMenu.Items.Add("話して登録（いくつでもまとめて）…", null, (s, e) => AddByVoice())).ShortcutKeyDisplayString = "Ctrl+Shift+N";
+            addMenu.Items.Add("スマホから話して登録…", null, (s, e) => OpenPhone());
             addMenu.Items.Add("リストでまとめて追加…", null, (s, e) => AddList());
             btnAdd.Click += (s, e) => addMenu.Show(btnAdd, 0, btnAdd.Height);
             var importMenu = new ContextMenuStrip();
@@ -851,6 +856,58 @@ namespace GardenZukan
                 return lblStatus.Text;
             }))
                 f.ShowDialog(this);
+        }
+
+        // ------------------------------------------------------------ スマホから話して登録
+
+        void OpenPhone()
+        {
+            using (var f = new PhoneForm(settings, StartPhone, StopPhone, () => phoneServer)) f.ShowDialog(this);
+        }
+
+        /// <summary>スマホからの登録の受け付けを始める。だめなら理由を返す</summary>
+        string StartPhone()
+        {
+            StopPhone();
+            if (string.IsNullOrEmpty(settings.PhoneToken)) { settings.PhoneToken = PhoneServer.NewToken(); settings.Save(); }
+            var srv = new PhoneServer(settings.PhonePort, settings.PhoneToken)
+            {
+                Genres = () => settings.Genres,
+                Preview = text => (List<Dictionary<string, object>>)Invoke((Func<List<Dictionary<string, object>>>)(() =>
+                    Extract.FromSpoken(text, settings.Genres).Select(c => new Dictionary<string, object>
+                    {
+                        ["name"] = c.Name, ["cultivar"] = c.Cultivar,
+                        ["genre"] = settings.Genres.Contains(c.Genre) ? c.Genre : settings.Genres.Last(),
+                        ["entry"] = Catalog.Match(c.Name + " " + c.Cultivar)?.Name ?? "",
+                        ["dup"] = Dupes.Find(plants, c.Name, c.Cultivar) != null,
+                    }).ToList())),
+                Add = list => (string)Invoke((Func<string>)(() =>
+                {
+                    foreach (var c in list) if (!settings.Genres.Contains(c.Genre)) c.Genre = Catalog.GuessGenre(c.Name + " " + c.Cultivar, settings.Genres);
+                    var (added, again) = AddCandidates(list, true);
+                    if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
+                    var parts = new List<string>();
+                    if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
+                    if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
+                    if (parts.Count == 0) parts.Add("登録済みの植物だけでした");
+                    lblStatus.Text = "スマホから: " + string.Join("。", parts);
+                    return string.Join("。", parts);
+                })),
+            };
+            try { srv.Start(); }
+            catch (SocketException ex)
+            {
+                srv.Dispose();
+                return ex.SocketErrorCode == SocketError.AddressAlreadyInUse ? "ポート " + settings.PhonePort + " がほかのアプリで使われています" : ex.Message;
+            }
+            phoneServer = srv;
+            return null;
+        }
+
+        void StopPhone()
+        {
+            phoneServer?.Dispose();
+            phoneServer = null;
         }
 
         void ImportBookmarks(string file = null)
