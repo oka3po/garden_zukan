@@ -124,6 +124,28 @@ namespace GardenZukan
             return sb.ToString();
         }
 
+        /// <summary>
+        /// 空白なしで続けて言った「アジサイアナベル」の、先頭の植物名の長さ（文字数）。分けられなければ 0。
+        /// 全体がもっと長い名前に合うとき（ローズマリーの「ローズ」など）は分けない
+        /// </summary>
+        public static int NamePrefix(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length < 4) return 0;
+            var whole = Normalize(text);
+            var longest = 0;
+            foreach (var e in Entries) foreach (var t in e.Terms) if (t.Length > longest && whole.Contains(t)) longest = t.Length;
+            for (var k = text.Length - 2; k >= 2; k--)
+            {
+                var head = Normalize(text.Substring(0, k));
+                if (head.Length < 2 || !Entries.Any(e => e.Terms.Contains(head))) continue;
+                // 全体がもっと長い名前に合うときは、残りも図鑑の名前（アジサイ＋アナベル）のときだけ分ける
+                var rest = Normalize(text.Substring(k));
+                if (head.Length < longest && !Entries.Any(e => e.Terms.Contains(rest))) continue;
+                return k;
+            }
+            return 0;
+        }
+
         /// <summary>植物名・商品名からいちばん合う図鑑の項目を探す（なければ null）</summary>
         public static Entry Match(string text)
         {

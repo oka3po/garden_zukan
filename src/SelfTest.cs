@@ -36,6 +36,15 @@ namespace GardenZukan
             Eq("照合: ロドデンドロン → シャクナゲ", "rhododendron", Catalog.Match("ロドデンドロン カッパーエバー")?.Key);
             Eq("照合: ビバーナム", "viburnum", Catalog.Match("ビバーナム シナモミフォリウム")?.Key);
             Eq("照合: 宿根キンギョソウ", "snapdragon", Catalog.Match("宿根キンギョソウ ブラック プリンス")?.Key);
+            {
+                string Spoken(string t) => string.Join(" / ", Extract.FromSpoken(t, new[] { "バラ", "樹木", "宿根草", "その他" }).Select(c => c.Name + (c.Cultivar != "" ? "=" + c.Cultivar : "")));
+                Eq("話して登録: 3 つ", "アジサイ=アナベル / バラ=アイスバーグ / ミモザ", Spoken("アジサイのアナベルとバラのアイスバーグと、それからミモザ"));
+                Eq("話して登録: 頼む言葉・数・それから", "クレマチス=プリンセスダイアナ / ローズマリー", Spoken("えーと、クレマチスのプリンセスダイアナ、それからローズマリーを2株登録してください。"));
+                Eq("話して登録: ひらがなの名前は切らない", "ほととぎす / つつじ / さつき", Spoken("ほととぎすとつつじとさつき"));
+                Eq("話して登録: 続けて言った品種", "アジサイ=アナベル", Spoken("アジサイアナベル"));
+                Eq("話して登録: ローズマリーは分けない", "ローズマリー", Spoken("ローズマリー"));
+                Eq("話して登録: 空", "", Spoken("登録して"));
+            }
             Eq("照合: グラハムトーマス", "shrubrose", Catalog.Match("イングリッシュローズ グラハム・トーマス")?.Key);
             Eq("照合: ひらがな", "olive", Catalog.Match("おりーぶ ルッカ")?.Key);
             Eq("照合: 全角英数", "eucalyptus", Catalog.Match("ユーカリ　グニー　１０．５ｃｍポット")?.Key);

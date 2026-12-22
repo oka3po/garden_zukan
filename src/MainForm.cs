@@ -130,7 +130,7 @@ namespace GardenZukan
             var btnMap = Ui.ToolButton("庭マップ", "pin");
             var btnSettings = Ui.ToolButton("設定", "settings");
             var btnMore = Ui.ToolButton("", "more");
-            tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・リストでまとめて追加");
+            tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・話して登録 (Ctrl+Shift+N)・リストでまとめて追加");
             tips.SetToolTip(btnImport, "リスト（Claude が Gmail の購入履歴から作ったリストなど）・ブラウザのブックマーク・商品タグの写真から取り込みます");
             tips.SetToolTip(btnPhoto, "撮った写真を植物のギャラリーに入れます（選んでいる植物に追加・まとめて振り分け）");
             tips.SetToolTip(btnSettings, "地域の最低気温・天気予報の場所・ジャンルなどの設定");
@@ -147,6 +147,7 @@ namespace GardenZukan
 
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
+            ((ToolStripMenuItem)addMenu.Items.Add("話して登録（いくつでもまとめて）…", null, (s, e) => AddByVoice())).ShortcutKeyDisplayString = "Ctrl+Shift+N";
             addMenu.Items.Add("リストでまとめて追加…", null, (s, e) => AddList());
             btnAdd.Click += (s, e) => addMenu.Show(btnAdd, 0, btnAdd.Height);
             var importMenu = new ContextMenuStrip();
@@ -712,6 +713,7 @@ namespace GardenZukan
         {
             var typing = ActiveControl is TextBoxBase || ActiveControl is ComboBox;
             if (e.Control && e.KeyCode == Keys.F) { txtSearch.Focus(); txtSearch.SelectAll(); e.Handled = true; }
+            else if (e.Control && e.Shift && e.KeyCode == Keys.N) { AddByVoice(); e.Handled = true; }
             else if (e.Control && e.KeyCode == Keys.N) { AddPlant(); e.Handled = true; }
             else if (e.Control && e.KeyCode == Keys.V && !typing) { Paste(); e.Handled = true; }
             else if (e.KeyCode == Keys.F2 && current != null) { EditPlant(current); e.Handled = true; }
@@ -835,6 +837,22 @@ namespace GardenZukan
                 if (f.ShowDialog(this) == DialogResult.OK) ReviewAndAdd(f.Candidates, "リストでまとめて追加");
         }
 
+        /// <summary>話して（打って）まとめて登録。登録してもこの画面は閉じず、続けて次を話せる</summary>
+        void AddByVoice()
+        {
+            using (var f = new VoiceAddForm(settings, () => plants, list =>
+            {
+                var (added, again) = AddCandidates(list, true);
+                if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
+                var parts = new List<string>();
+                if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
+                if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
+                lblStatus.Text = string.Join("。", parts);
+                return lblStatus.Text;
+            }))
+                f.ShowDialog(this);
+        }
+
         void ImportBookmarks(string file = null)
         {
             using (var f = new BookmarkForm(settings))
@@ -880,6 +898,26 @@ namespace GardenZukan
             };
         }
 
+        /// <summary>候補を登録する。登録済みの植物は「もう一度買った記録」に入れる（同じ買い物ならなにもしない）</summary>
+        (List<Plant> added, int again) AddCandidates(IEnumerable<Candidate> list, bool asPurchase)
+        {
+            var added = new List<Plant>();
+            var again = 0;
+            foreach (var c in list)
+            {
+                var have = asPurchase ? Dupes.Find(plants.Concat(added), c.Name, c.Cultivar) : null;
+                if (have != null)
+                {
+                    if (!Dupes.HasPurchase(have, c.Date, c.Shop)) { Dupes.AddPurchase(have, new Purchase { Date = c.Date, Shop = c.Shop, Price = c.Price, Url = c.Url, Note = c.Note }); again++; }
+                    continue;
+                }
+                added.Add(ToPlant(c));
+            }
+            plants.AddRange(added);
+            Save();
+            return (added, again);
+        }
+
         bool ReviewAndAdd(List<Candidate> candidates, string title)
         {
             if (candidates == null || candidates.Count == 0) return false;
@@ -887,21 +925,7 @@ namespace GardenZukan
             {
                 if (f.ShowDialog(this) != DialogResult.OK) return false;
                 if (f.Result.Count == 0) return true;
-                var added = new List<Plant>();
-                var again = 0;
-                foreach (var c in f.Result)
-                {
-                    // 登録済みの植物は「もう一度買った記録」に入れる（同じ買い物ならなにもしない）
-                    var have = f.AsPurchase ? Dupes.Find(plants.Concat(added), c.Name, c.Cultivar) : null;
-                    if (have != null)
-                    {
-                        if (!Dupes.HasPurchase(have, c.Date, c.Shop)) { Dupes.AddPurchase(have, new Purchase { Date = c.Date, Shop = c.Shop, Price = c.Price, Url = c.Url, Note = c.Note }); again++; }
-                        continue;
-                    }
-                    added.Add(ToPlant(c));
-                }
-                plants.AddRange(added);
-                Save();
+                var (added, again) = AddCandidates(f.Result, f.AsPurchase);
                 if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
                 if (again > 0) lblStatus.Text = (added.Count > 0 ? added.Count + " 種類を追加し、" : "") + again + " 件を登録済みの植物の「購入の記録」に入れました";
                 return true;

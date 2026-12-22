@@ -344,6 +344,81 @@ namespace GardenZukan
             return list;
         }
 
+        // ------------------------------------------------------------ 話して登録
+
+        /// <summary>
+        /// 話した（または打った）文を植物ごとに分ける。
+        /// 「アジサイのアナベルとバラのアイスバーグ、それからミモザを登録して」→ 「アジサイ アナベル」「バラ アイスバーグ」「ミモザ」
+        /// </summary>
+        public static List<string> SplitSpoken(string text)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(text)) return list;
+            var s = text.Normalize(NormalizationForm.FormKC);
+            // 言いよどみ・頼む言葉・区切りの言葉
+            s = Regex.Replace(s, @"(えーっと|えーと|えっと|ええと|えー|あのー|うーん|うんと)", "、");
+            s = Regex.Replace(s, @"[をもは]?\s*(登録|追加|入れ|いれ)(して|する|したい|しといて|しておいて|お願い|て)?(ください|下さい|ほしい|欲しい|ね|くれる|もらえる|します|お願いします)?[。.!！?？]?", "、");
+            s = Regex.Replace(s, @"(お願いします|お願い|ください|下さい|ですね|でした|です)", "、");
+            s = Regex.Replace(s, @"(それから|それと|あとは|そして|さらに|および|及び|ならびに|または|あるいは|あと)", "、");
+            // 数（2 株、3 つ、1 鉢…）
+            s = Regex.Replace(s, @"(\d+|[一二三四五六七八九十]|ひと|ふた|みっ|よっ)\s*(つ|株|鉢|本|個|ポット|苗|球)", " ");
+            s = Regex.Replace(s, @"品種(名)?\s*(は|が|の)?", " ");
+            // 「アジサイのアナベル」の「の」は植物名と品種名の区切り
+            s = Regex.Replace(s, @"(?<=[^\p{IsHiragana}\s、])の(?=[^\p{IsHiragana}\s、])", " ");
+            foreach (var part in Regex.Split(s, @"[、,，。\.\n\r;；/／]+"))
+            {
+                // 「と」「や」で分ける。ひらがな同士の間（ほととぎす など）や、1 文字になるところでは分けない
+                var tok = Regex.Split(part, "([とや])");
+                var cur = tok[0];
+                for (var i = 1; i + 1 < tok.Length; i += 2)
+                {
+                    var next = tok[i + 1];
+                    var l = cur.TrimEnd(); var r = next.TrimStart();
+                    var kanaBoth = l.Length > 0 && r.Length > 0 && IsHira(l[l.Length - 1]) && IsHira(r[0]);
+                    var split = l.Trim().Length >= 2 && r.Trim().Length >= 2
+                        && (!kanaBoth || Catalog.Match(l) != null || Catalog.Match(r) != null || l.Trim().Length >= 3 && r.Trim().Length >= 3);
+                    if (split) { AddSpoken(list, cur); cur = next; }
+                    else cur += tok[i] + next;
+                }
+                AddSpoken(list, cur);
+            }
+            return list;
+        }
+
+        static bool IsHira(char c) => c >= 'ぁ' && c <= 'ゖ';
+
+        static void AddSpoken(List<string> list, string piece)
+        {
+            var t = Regex.Replace(piece, @"\s+", " ").Trim();
+            // 終わりの「を」「も」「は」など
+            t = Regex.Replace(t, @"(?<=[^\p{IsHiragana}])[をもはがねとや]$", "").Trim();
+            t = t.Trim('「', '」', '"', '\'', ' ', '・');
+            if (t.Length >= 2) list.Add(t);
+        }
+
+        /// <summary>話した文から、登録する植物の候補を作る（植物名・品種名・ジャンルは自動）</summary>
+        public static List<Candidate> FromSpoken(string text, IList<string> genres)
+        {
+            var list = new List<Candidate>();
+            foreach (var piece in SplitSpoken(text))
+            {
+                var (name, cultivar) = SplitName(piece);
+                // 「アジサイアナベル」のように続けて言ったとき
+                if (cultivar == "" && !name.Contains(" "))
+                {
+                    var k = Catalog.NamePrefix(name);
+                    if (k > 0) { cultivar = CleanCultivar(name.Substring(k).Trim(), name.Substring(0, k)); name = name.Substring(0, k); }
+                }
+                if (name == "") continue;
+                list.Add(new Candidate
+                {
+                    Name = name, Cultivar = cultivar, Original = piece, Source = "手動", SourceDetail = "話して登録", Checked = true, Score = 9,
+                    Genre = Catalog.GuessGenre(name + " " + cultivar, genres),
+                });
+            }
+            return list;
+        }
+
         static string NormalizeDate(string s)
         {
             if (string.IsNullOrWhiteSpace(s)) return "";
