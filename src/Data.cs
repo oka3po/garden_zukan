@@ -31,6 +31,7 @@ namespace GardenZukan
         public List<CareLog> Logs = new List<CareLog>();          // 水やり・肥料などの記録
         public double MapX = -1, MapY = -1;                       // 庭マップの位置（0〜1。-1 なら置いていない）
         public string MapId = "";                                 // 置いている庭マップ（GardenMap.Id）
+        public double MapSize = 1;                                // 庭マップでのピン・写真の大きさ（1 = ふつう）
 
         public const string Growing = "", Dead = "枯れた", GaveAway = "手放した";
         public static readonly string[] Statuses = { "育てている", Dead, GaveAway };
@@ -120,7 +121,7 @@ namespace GardenZukan
             ["bloomPhotos"] = BloomPhotos.Cast<object>().ToList(),
             ["blooms"] = Blooms.Cast<object>().ToList(),
             ["logs"] = Logs.Select(x => (object)x.ToJson()).ToList(),
-            ["mapX"] = MapX, ["mapY"] = MapY, ["mapId"] = MapId,
+            ["mapX"] = MapX, ["mapY"] = MapY, ["mapId"] = MapId, ["mapSize"] = MapSize,
         };
 
         static List<string> Strings(Dictionary<string, object> d, string k) =>
@@ -149,6 +150,7 @@ namespace GardenZukan
             if (d.TryGetValue("mapX", out var mx) && mx is double mxd) p.MapX = mxd;
             if (d.TryGetValue("mapY", out var my) && my is double myd) p.MapY = myd;
             p.MapId = S("mapId");
+            if (d.TryGetValue("mapSize", out var ms) && ms is double msd && msd > 0) p.MapSize = msd;
             if (p.Id == "") p.Id = Guid.NewGuid().ToString("N");
             if (d.TryGetValue("photos", out var ph) && ph is List<object> l) p.Photos = l.Select(x => Convert.ToString(x)).Where(x => !string.IsNullOrEmpty(x)).ToList();
             if (d.TryGetValue("heat", out var h) && h is double hd) p.HeatOverride = (int)hd;
@@ -496,6 +498,7 @@ namespace GardenZukan
         public string MapImage = "";       // 以前の 1 枚だけの庭マップの画像（読み込み時に Maps へ移す）
         public List<GardenMap> Maps = new List<GardenMap>();   // 庭マップ（南側・西側・玄関など、いくつでも）
         public double PinScale = 1;
+        public bool PinPhotos;             // 庭マップで植物を写真で表示する
 
         public bool HasPlace => !double.IsNaN(Latitude) && !double.IsNaN(Longitude);
 
@@ -576,6 +579,7 @@ namespace GardenZukan
             var mpl = L("maps");
             if (mpl != null) s.Maps = mpl.OfType<Dictionary<string, object>>().Select(GardenMap.FromJson).Where(x => x.Id != "").ToList();
             s.PinScale = N("pinScale") ?? s.PinScale;
+            s.PinPhotos = B("pinPhotos") ?? s.PinPhotos;
             var sl = L("sites");
             if (sl != null)
                 s.Sites = sl.OfType<Dictionary<string, object>>()
@@ -593,7 +597,7 @@ namespace GardenZukan
             ["placeName"] = PlaceName, ["lat"] = HasPlace ? (object)Latitude : null, ["lon"] = HasPlace ? (object)Longitude : null,
             ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
             ["updateCheck"] = UpdateCheck, ["updateChecked"] = UpdateChecked, ["skipVersion"] = SkipVersion,
-            ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale,
+            ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale, ["pinPhotos"] = PinPhotos,
             ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
             ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
         };
@@ -656,16 +660,26 @@ namespace GardenZukan
     public class GardenMap
     {
         public string Id = "", Name = "", Image = "";   // Image: データのフォルダの中のファイル名（"" なら画像なし）
+        public List<MapShape> Shapes = new List<MapShape>();   // 描いた線・図形・文字
 
         public string ImagePath => Image == "" ? null : Path.Combine(Store.Dir, Image);
         public override string ToString() => Name;
 
         public static GardenMap New(string name) => new GardenMap { Id = Guid.NewGuid().ToString("N").Substring(0, 10), Name = name };
 
-        public Dictionary<string, object> ToJson() => new Dictionary<string, object> { ["id"] = Id, ["name"] = Name, ["image"] = Image };
+        public Dictionary<string, object> ToJson() => new Dictionary<string, object>
+        {
+            ["id"] = Id, ["name"] = Name, ["image"] = Image,
+            ["shapes"] = Shapes.Select(x => (object)x.ToJson()).ToList(),
+        };
 
-        public static GardenMap FromJson(Dictionary<string, object> d) =>
-            new GardenMap { Id = Plant.Str(d, "id"), Name = Plant.Str(d, "name"), Image = Plant.Str(d, "image") };
+        public static GardenMap FromJson(Dictionary<string, object> d)
+        {
+            var m = new GardenMap { Id = Plant.Str(d, "id"), Name = Plant.Str(d, "name"), Image = Plant.Str(d, "image") };
+            if (d.TryGetValue("shapes", out var sv) && sv is List<object> sl)
+                m.Shapes = sl.OfType<Dictionary<string, object>>().Select(MapShape.FromJson).Where(x => x != null).ToList();
+            return m;
+        }
 
         /// <summary>
         /// 以前の 1 枚だけの庭マップを「庭」というマップに移す。どのマップにも属さないピンは最初のマップに入れる。
@@ -689,6 +703,52 @@ namespace GardenZukan
                 changed = true;
             }
             return changed;
+        }
+    }
+
+    /// <summary>庭マップに描いた線・図形・文字（位置は地図の幅・高さに対する 0〜1）</summary>
+    public class MapShape
+    {
+        public const string Line = "line", Curve = "curve", Pen = "pen", Rect = "rect", Ellipse = "ellipse", Text = "text";
+        public static readonly string[] Kinds = { Line, Curve, Pen, Rect, Ellipse, Text };
+
+        public string Kind = Line;
+        public List<System.Drawing.PointF> Points = new List<System.Drawing.PointF>();
+        public string Color = "#ffffff";
+        public double Width = 4;        // 線の太さ（地図の幅を 1000 としたとき）
+        public bool Fill;               // 四角・円を塗る
+        public string Label = "";       // 文字
+        public double Size = 20;        // 文字の大きさ（地図の幅を 1000 としたとき）
+
+        public MapShape Clone()
+        {
+            var c = (MapShape)MemberwiseClone();
+            c.Points = new List<System.Drawing.PointF>(Points);
+            return c;
+        }
+
+        public Dictionary<string, object> ToJson()
+        {
+            var pts = new List<object>();
+            foreach (var p in Points) { pts.Add(Math.Round((double)p.X, 5)); pts.Add(Math.Round((double)p.Y, 5)); }
+            var d = new Dictionary<string, object> { ["kind"] = Kind, ["pts"] = pts, ["color"] = Color, ["width"] = Width };
+            if (Fill) d["fill"] = true;
+            if (Kind == Text) { d["text"] = Label; d["size"] = Size; }
+            return d;
+        }
+
+        public static MapShape FromJson(Dictionary<string, object> d)
+        {
+            var s = new MapShape { Kind = Plant.Str(d, "kind"), Color = Plant.Str(d, "color"), Label = Plant.Str(d, "text") };
+            if (!Kinds.Contains(s.Kind)) return null;
+            if (s.Color == "") s.Color = "#ffffff";
+            if (d.TryGetValue("width", out var w) && w is double wd) s.Width = wd;
+            if (d.TryGetValue("size", out var z) && z is double zd) s.Size = zd;
+            s.Fill = d.TryGetValue("fill", out var f) && f is bool fb && fb;
+            if (d.TryGetValue("pts", out var pv) && pv is List<object> pl)
+                for (var i = 0; i + 1 < pl.Count; i += 2)
+                    if (pl[i] is double x && pl[i + 1] is double y) s.Points.Add(new System.Drawing.PointF((float)x, (float)y));
+            return s.Points.Count == 0 ? null : s;
         }
     }
 

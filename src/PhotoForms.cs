@@ -288,7 +288,12 @@ namespace GardenZukan
         readonly MapCanvas canvas;
         readonly CheckBox chkLabels;
         readonly ComboBox cmbMap;
-        readonly Button btnRename, btnDelete, btnImage;
+        readonly Button btnRename, btnDelete, btnImage, btnUndo;
+        readonly Swatch btnColor;
+        readonly Segmented segTool;
+        readonly TrackBar trkPlant;
+        readonly Label lblZoom, lblPlantSize;
+        static readonly string[] ToolKeys = { MapCanvas.PlantTool, MapShape.Line, MapShape.Curve, MapShape.Pen, MapShape.Rect, MapShape.Ellipse, MapShape.Text };
         GardenMap map;   // いま開いているマップ
 
         public event Action<Plant> Changed;
@@ -308,14 +313,22 @@ namespace GardenZukan
             left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Theme.SetRole(left, Role.Panel);
-            var note = Ui.Note("植物を選んでから地図をクリックすると、そこにピンを置きます。ピンはドラッグで動かせます。右クリックで外せます。\n● このマップにある  ◐ 別のマップにある  ○ まだ置いていない");
+            var note = Ui.Note("植物を選んでから地図をクリックすると、そこに置きます（花壇などの図形の上にも置けます）。ドラッグで動かせます。右クリックで大きさ・外す。Esc で選ぶのをやめる。\n" +
+                "写真で表示しているときは、置く前に Shift+ホイールで大きさを変えられます。ホイールで地図の拡大・縮小。\n● このマップにある  ◐ 別のマップにある  ○ まだ置いていない");
             note.MaximumSize = new Size(265, 0);
             txtFilter = new TextBox { Dock = DockStyle.Top, Margin = new Padding(3, 4, 3, 6) };
             Ui.SetCue(txtFilter, "絞り込み");
             txtFilter.TextChanged += (s, e) => FillList();
             lst = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, Font = Ui.F(10f), DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 26 };
             lst.DrawItem += DrawItem;
-            lst.SelectedIndexChanged += (s, e) => { canvas.Selected = lst.SelectedItem as Plant; canvas.Invalidate(); };
+            lst.SelectedIndexChanged += (s, e) =>
+            {
+                canvas.Selected = lst.SelectedItem as Plant;
+                // 植物を選んだら「植物・選ぶ」に戻す（置けるように）
+                if (canvas.Selected != null && segTool.Selected != 0) segTool.Selected = 0;
+                SyncPlantSize();
+                canvas.Invalidate();
+            };
             left.Controls.Add(note, 0, 0);
             left.Controls.Add(txtFilter, 0, 1);
             left.Controls.Add(lst, 0, 2);
@@ -325,6 +338,11 @@ namespace GardenZukan
             canvas.Placed += p => { if (p.OnMap && map != null) p.MapId = map.Id; FillList(); Changed?.Invoke(p); };
             canvas.PinClicked += p => { Select(p); };
             canvas.PinOpen += p => PlantClicked?.Invoke(p);
+            canvas.PinResized += p => { SyncPlantSize(); Changed?.Invoke(p); };
+            canvas.ShapesChanged += () => { settings.Save(); btnUndo.Enabled = canvas.CanUndo; };
+            canvas.ShapeSelected += () => btnUndo.Enabled = canvas.CanUndo;
+            canvas.PlantCleared += () => lst.ClearSelected();
+            canvas.ZoomChanged += () => lblZoom.Text = (int)Math.Round(canvas.Zoom * 100) + "%";
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 8, 10, 6) };
             cmbMap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, Font = Ui.F(10.5f, FontStyle.Bold), Margin = new Padding(0, 2, 6, 0) };
@@ -337,20 +355,121 @@ namespace GardenZukan
             btnDelete.Click += (s, e) => DeleteMap();
             btnImage = Ui.Button("地図の画像を選ぶ…", true); btnImage.Margin = new Padding(0, 0, 6, 0);
             btnImage.Click += (s, e) => ChooseImage();
-            chkLabels = new CheckBox { Text = "名前を出す", AutoSize = true, Checked = true, Margin = new Padding(14, 8, 6, 0) };
+            bar.Controls.AddRange(new Control[] { cmbMap, btnAdd, btnRename, btnDelete, btnImage });
+
+            Button Small(string text, int w) { var b = Ui.Button(text); b.MinimumSize = Size.Empty; b.AutoSize = false; b.Size = new Size(w, 30); return b; }
+            // 描く道具
+            var draw = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 0, 10, 6) };
+            segTool = new Segmented
+            {
+                Items = new[] { "✋ 植物・選ぶ", "／ 線", "〜 曲線", "✎ 手書き", "□ 四角", "○ 円", "A 文字" },
+                ToolTips = new[]
+                {
+                    "植物を置く・ピンや図形を選んで動かす（空いているところをドラッグすると地図が動きます）",
+                    "ドラッグで直線", "クリックした点を通る曲線（ダブルクリック・Enter・右クリックで終わり）", "ドラッグで自由に描く",
+                    "ドラッグで四角（Shift で正方形）", "ドラッグで円（Shift で真円）", "クリックしたところに文字を書く",
+                },
+                Margin = new Padding(0, 2, 12, 0),
+            };
+            segTool.SelectedChanged += (s, e) =>
+            {
+                canvas.FinishCurve();
+                canvas.Tool = ToolKeys[Math.Max(0, segTool.Selected)];
+                canvas.Focus();
+            };
+            draw.Controls.Add(segTool);
+            Color[] palette =
+            {
+                Color.White, Color.FromArgb(40, 40, 40), Color.FromArgb(232, 76, 61), Color.FromArgb(243, 156, 18), Color.FromArgb(241, 196, 15),
+                Color.FromArgb(76, 175, 80), Color.FromArgb(52, 152, 219), Color.FromArgb(141, 110, 99),
+            };
+            btnColor = new Swatch(canvas.PenColor, 28) { Current = true, Margin = new Padding(0, 3, 6, 0) };
+            tips.SetToolTip(btnColor, "今の色（押すと好きな色を選べます）");
+            void SetColor(Color c)
+            {
+                canvas.PenColor = c; btnColor.Color = c;
+                if (canvas.SelectedShape != null) canvas.ApplyStyle();
+            }
+            btnColor.Click += (s, e) =>
+            {
+                using (var d = new ColorDialog { Color = canvas.PenColor, FullOpen = true })
+                    if (d.ShowDialog(this) == DialogResult.OK) SetColor(d.Color);
+            };
+            draw.Controls.Add(btnColor);
+            foreach (var c in palette)
+            {
+                var sw = new Swatch(c, 20) { Margin = new Padding(0, 7, 3, 0) };
+                sw.Click += (s, e) => SetColor(c);
+                draw.Controls.Add(sw);
+            }
+            var widths = new[] { ("細い", 2.0), ("ふつう", 4.0), ("太い", 8.0), ("とても太い", 14.0) };
+            var cmbWidth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 96, Margin = new Padding(12, 3, 6, 0) };
+            foreach (var w in widths) cmbWidth.Items.Add(w.Item1);
+            cmbWidth.SelectedIndex = 1;
+            cmbWidth.SelectedIndexChanged += (s, e) => { canvas.PenWidth = widths[cmbWidth.SelectedIndex].Item2; if (canvas.SelectedShape != null) canvas.ApplyStyle(); };
+            tips.SetToolTip(cmbWidth, "線の太さ");
+            var chkFill = new CheckBox { Text = "塗る", AutoSize = true, Margin = new Padding(4, 6, 6, 0) };
+            chkFill.CheckedChanged += (s, e) => { canvas.PenFill = chkFill.Checked; if (canvas.SelectedShape != null) canvas.ApplyStyle(); };
+            tips.SetToolTip(chkFill, "四角・円の中を色で塗る（少し透ける）");
+            var sizes = new[] { ("文字 小", 14.0), ("文字 中", 20.0), ("文字 大", 30.0), ("文字 特大", 44.0) };
+            var cmbText = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 92, Margin = new Padding(6, 3, 6, 0) };
+            foreach (var t in sizes) cmbText.Items.Add(t.Item1);
+            cmbText.SelectedIndex = 1;
+            cmbText.SelectedIndexChanged += (s, e) => { canvas.TextSize = sizes[cmbText.SelectedIndex].Item2; if (canvas.SelectedShape?.Kind == MapShape.Text) canvas.ApplyStyle(); };
+            btnUndo = Small("元に戻す", 84); btnUndo.Margin = new Padding(10, 0, 4, 0); btnUndo.Enabled = false;
+            btnUndo.Click += (s, e) => { canvas.Undo(); btnUndo.Enabled = canvas.CanUndo; };
+            tips.SetToolTip(btnUndo, "線・図形・文字の変更を 1 つ戻す (Ctrl+Z)");
+            var btnDelShape = Small("図形を削除", 92); btnDelShape.Margin = new Padding(0, 0, 4, 0);
+            btnDelShape.Click += (s, e) => canvas.DeleteShape();
+            tips.SetToolTip(btnDelShape, "選んでいる線・図形・文字を消す (Delete)");
+            draw.Controls.AddRange(new Control[] { cmbWidth, chkFill, cmbText, btnUndo, btnDelShape });
+
+            // 表示
+            var view = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 0, 10, 6) };
+            var chkPhotos = new CheckBox { Text = "植物を写真で表示", AutoSize = true, Checked = settings.PinPhotos, Margin = new Padding(0, 8, 10, 0) };
+            chkPhotos.CheckedChanged += (s, e) => { settings.PinPhotos = chkPhotos.Checked; settings.Save(); canvas.Invalidate(); };
+            tips.SetToolTip(chkPhotos, "ピンの代わりに植物の写真を丸く表示します。写真は地図の拡大に合わせて大きくなります");
+            chkLabels = new CheckBox { Text = "名前を出す", AutoSize = true, Checked = true, Margin = new Padding(0, 8, 10, 0) };
             chkLabels.CheckedChanged += (s, e) => { canvas.ShowLabels = chkLabels.Checked; canvas.Invalidate(); };
-            var size = new TrackBar { Minimum = 6, Maximum = 20, Value = (int)Math.Round(Math.Max(0.6, Math.Min(2, settings.PinScale)) * 10), TickStyle = TickStyle.None, Width = 120, Margin = new Padding(6, 4, 0, 0) };
+            var size = new TrackBar { Minimum = 4, Maximum = 30, Value = (int)Math.Round(Math.Max(0.4, Math.Min(3, settings.PinScale)) * 10), TickStyle = TickStyle.None, Width = 110, Margin = new Padding(2, 4, 8, 0) };
             size.ValueChanged += (s, e) => { settings.PinScale = size.Value / 10.0; canvas.Invalidate(); };
-            bar.Controls.AddRange(new Control[] { cmbMap, btnAdd, btnRename, btnDelete, btnImage, chkLabels, new Label { Text = "ピンの大きさ", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(14, 8, 0, 0) }, size });
+            tips.SetToolTip(size, "すべてのピン・写真の大きさ");
+            lblPlantSize = new Label { Text = "選んだ植物の大きさ", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(8, 8, 0, 0) };
+            trkPlant = new TrackBar { Minimum = 3, Maximum = 50, Value = 10, TickStyle = TickStyle.None, Width = 130, Margin = new Padding(2, 4, 8, 0), Enabled = false };
+            trkPlant.ValueChanged += (s, e) => { if (lst.SelectedItem is Plant p && !syncing) canvas.ResizePin(p, trkPlant.Value / 10.0); };
+            tips.SetToolTip(trkPlant, "選んだ植物の大きさ（地図の上で Shift+ホイールでも変えられます。置く前にも変えられます）");
+            var btnOut = Small("－", 34); btnOut.Margin = new Padding(14, 0, 2, 0); btnOut.Click += (s, e) => canvas.ZoomBy(1 / 1.25f);
+            lblZoom = new Label { Text = "100%", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(2, 8, 2, 0) };
+            var btnIn = Small("＋", 34); btnIn.Margin = new Padding(2, 0, 2, 0); btnIn.Click += (s, e) => canvas.ZoomBy(1.25f);
+            var btnFit = Small("全体", 52); btnFit.Margin = new Padding(2, 0, 2, 0); btnFit.Click += (s, e) => canvas.FitAll();
+            tips.SetToolTip(btnFit, "地図の全体を表示（ホイールで拡大・縮小、空いているところのドラッグで移動）");
+            view.Controls.AddRange(new Control[] { chkPhotos, chkLabels, new Label { Text = "ピン・写真の大きさ", AutoSize = true, ForeColor = Theme.P.Sub, Margin = new Padding(4, 8, 0, 0) }, size,
+                lblPlantSize, trkPlant, btnOut, lblZoom, btnIn, btnFit });
 
             var right = new Panel { Dock = DockStyle.Fill };
             right.Controls.Add(canvas);
+            right.Controls.Add(view);
+            right.Controls.Add(draw);
             right.Controls.Add(bar);
             Controls.Add(right);
             Controls.Add(left);
             if (settings.Maps.Count == 0) { settings.Maps.Add(GardenMap.New("庭")); settings.Save(); }
             FillMaps(settings.Maps[0]);
+            ActiveControl = canvas;   // 一覧に先に入ると、先頭の植物が選ばれてしまう（クリックで置いてしまう）
             FormClosed += (s, e) => { settings.Save(); canvas.Dispose(); };
+        }
+
+        readonly ToolTip tips = new ToolTip();
+        bool syncing;
+
+        void SyncPlantSize()
+        {
+            var p = lst.SelectedItem as Plant;
+            syncing = true;
+            trkPlant.Enabled = p != null;
+            trkPlant.Value = Math.Max(trkPlant.Minimum, Math.Min(trkPlant.Maximum, (int)Math.Round((p?.MapSize ?? 1) * 10)));
+            tips.SetToolTip(trkPlant, p == null ? "植物を選ぶと、その大きさを変えられます" : "「" + p.DisplayName + "」の大きさ（地図の上で Shift+ホイールでも変えられます。置く前にも変えられます）");
+            syncing = false;
         }
 
         public void Select(Plant p)
@@ -382,6 +501,8 @@ namespace GardenZukan
             map = m;
             Text = "庭マップ: " + m.Name;
             canvas.Map = m;
+            canvas.ClearUndo();
+            btnUndo.Enabled = false;
             var path = m.ImagePath;
             canvas.SetImage(path != null && File.Exists(path) ? Images.Load(path) : null);
             FillList();
@@ -437,6 +558,7 @@ namespace GardenZukan
                 .OrderBy(p => p.IsOn(map) ? 2 : p.OnMap ? 1 : 0).ThenBy(p => p.DisplayName, byName))
                 lst.Items.Add(p);
             if (sel != null && lst.Items.Contains(sel)) lst.SelectedItem = sel;
+            else lst.SelectedIndex = -1;   // 勝手に先頭を選ばない（クリックで置いてしまうので）
             lst.EndUpdate();
         }
 
@@ -489,141 +611,6 @@ namespace GardenZukan
                 }
                 catch (Exception ex) { MessageBox.Show(this, "読めませんでした: " + ex.Message, Text); }
             }
-        }
-    }
-
-    /// <summary>庭マップの絵（画像とピン）</summary>
-    public class MapCanvas : Control
-    {
-        readonly Settings settings;
-        Image image;
-        public List<Plant> Plants = new List<Plant>();
-        public GardenMap Map;      // このマップに置いた植物だけを描く
-        public Plant Selected;
-        public bool ShowLabels = true;
-        Plant dragging, hot;
-        bool moved;
-
-        public event Action<Plant> Placed, PinClicked, PinOpen;
-
-        public MapCanvas(Settings settings)
-        {
-            this.settings = settings;
-            DoubleBuffered = true; ResizeRedraw = true;
-            Font = Ui.F(8.5f, FontStyle.Bold);
-        }
-
-        IEnumerable<Plant> Here => Plants.Where(p => p.Alive && p.IsOn(Map));
-
-        public void SetImage(Image img) { image?.Dispose(); image = img; Invalidate(); }
-
-        protected override void Dispose(bool disposing) { if (disposing) image?.Dispose(); base.Dispose(disposing); }
-
-        RectangleF Area()
-        {
-            var pad = 12f;
-            var w = Width - pad * 2; var h = Height - pad * 2;
-            if (image == null || w <= 0 || h <= 0) return new RectangleF(pad, pad, Math.Max(1, w), Math.Max(1, h));
-            var s = Math.Min(w / image.Width, h / image.Height);
-            return new RectangleF(pad + (w - image.Width * s) / 2, pad + (h - image.Height * s) / 2, image.Width * s, image.Height * s);
-        }
-
-        PointF At(Plant p) { var a = Area(); return new PointF(a.X + (float)p.MapX * a.Width, a.Y + (float)p.MapY * a.Height); }
-        float Radius => 9f * (float)settings.PinScale;
-
-        Plant HitTest(Point pt) => Here
-            .Select(p => (p, d: Dist(At(p), pt))).Where(x => x.d <= Radius + 3).OrderBy(x => x.d).Select(x => x.p).FirstOrDefault();
-
-        static float Dist(PointF a, Point b) => (float)Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics; var P = Theme.P;
-            g.Clear(P.Bg);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            var a = Area();
-            if (image != null) g.DrawImage(image, a);
-            else
-            {
-                Theme.FillRound(g, P.Panel, a, 12);
-                using (var pen = new Pen(Theme.Alpha(P.Line, 160)))
-                {
-                    for (var x = a.X + 40; x < a.Right; x += 40) g.DrawLine(pen, x, a.Y, x, a.Bottom);
-                    for (var y = a.Y + 40; y < a.Bottom; y += 40) g.DrawLine(pen, a.X, y, a.Right, y);
-                }
-                TextRenderer.DrawText(g, "上の「地図の画像を選ぶ」で、庭の写真や見取り図を選んでください\n（画像がなくてもピンは置けます）", Ui.F(11f), Rectangle.Round(a), P.Sub,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
-            }
-            var r = Radius;
-            foreach (var p in Here.OrderBy(p => p == Selected ? 1 : 0))
-            {
-                var c = At(p);
-                var color = Ui.GenreColor(p.Genre, settings.Genres);
-                var sel = p == Selected || p == hot;
-                using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.FillEllipse(shadow, c.X - r + 1.5f, c.Y - r + 2.5f, r * 2, r * 2);
-                using (var b = new SolidBrush(color)) g.FillEllipse(b, c.X - r, c.Y - r, r * 2, r * 2);
-                using (var pen = new Pen(sel ? Color.White : Color.FromArgb(220, 255, 255, 255), sel ? 3f : 1.5f)) g.DrawEllipse(pen, c.X - r, c.Y - r, r * 2, r * 2);
-                if (ShowLabels || sel)
-                {
-                    var text = p.Cultivar != "" ? p.Cultivar : p.Name;
-                    var sz = TextRenderer.MeasureText(text, Font, Size.Empty, TextFormatFlags.NoPadding);
-                    var lr = new RectangleF(c.X - sz.Width / 2f - 5, c.Y + r + 3, sz.Width + 10, sz.Height + 4);
-                    Theme.FillRound(g, Color.FromArgb(sel ? 235 : 190, 20, 24, 21), lr, 5);
-                    TextRenderer.DrawText(g, text, Font, Rectangle.Round(lr), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                }
-            }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            Focus();
-            var hit = HitTest(e.Location);
-            if (e.Button == MouseButtons.Right)
-            {
-                if (hit == null) return;
-                var m = new ContextMenuStrip();
-                m.Items.Add("「" + hit.DisplayName + "」を開く", null, (s, a) => PinOpen?.Invoke(hit));
-                m.Items.Add("地図から外す", null, (s, a) => { hit.TakeOffMap(); Invalidate(); Placed?.Invoke(hit); });
-                Theme.Apply(m);
-                m.Show(this, e.Location);
-                return;
-            }
-            if (e.Button != MouseButtons.Left) return;
-            if (hit != null) { dragging = hit; moved = false; Selected = hit; PinClicked?.Invoke(hit); Invalidate(); return; }
-            if (Selected != null && Area().Contains(e.Location)) { Put(Selected, e.Location); Placed?.Invoke(Selected); }
-        }
-
-        protected override void OnMouseDoubleClick(MouseEventArgs e)
-        {
-            base.OnMouseDoubleClick(e);
-            var hit = HitTest(e.Location);
-            if (hit != null) PinOpen?.Invoke(hit);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (dragging != null && e.Button == MouseButtons.Left) { Put(dragging, e.Location); moved = true; return; }
-            var h = HitTest(e.Location);
-            if (h != hot) { hot = h; Cursor = h != null ? Cursors.Hand : Selected != null ? Cursors.Cross : Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            if (dragging != null && moved) Placed?.Invoke(dragging);
-            dragging = null;
-        }
-
-        void Put(Plant p, Point pt)
-        {
-            var a = Area();
-            p.MapX = Math.Max(0, Math.Min(1, (pt.X - a.X) / a.Width));
-            p.MapY = Math.Max(0, Math.Min(1, (pt.Y - a.Y) / a.Height));
-            if (Map != null) p.MapId = Map.Id;   // 別のマップにあった植物は、このマップへ移る
-            Invalidate();
         }
     }
 

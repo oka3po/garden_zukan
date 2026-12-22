@@ -267,6 +267,21 @@ namespace GardenZukan
                 }
             }
 
+            // 庭マップの図形と植物の大きさ
+            {
+                var gm = GardenMap.New("南側");
+                gm.Shapes.Add(new MapShape { Kind = MapShape.Rect, Color = "#e84c3d", Width = 8, Fill = true, Points = { new System.Drawing.PointF(0.1f, 0.2f), new System.Drawing.PointF(0.5f, 0.6f) } });
+                gm.Shapes.Add(new MapShape { Kind = MapShape.Text, Label = "物置", Size = 30, Points = { new System.Drawing.PointF(0.7f, 0.1f) } });
+                var gb = GardenMap.FromJson((Dictionary<string, object>)Json.Parse(Json.Serialize(gm.ToJson())));
+                Eq("図形: 保存", "rect/#e84c3d/8/True/0.5,0.6 text/物置/30", string.Join(" ", gb.Shapes.Select(x => x.Kind == MapShape.Text
+                    ? x.Kind + "/" + x.Label + "/" + x.Size
+                    : x.Kind + "/" + x.Color + "/" + x.Width + "/" + x.Fill + "/" + x.Points[1].X.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + x.Points[1].Y.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+                Eq("図形: 知らない種類は読まない", null, MapShape.FromJson(new Dictionary<string, object> { ["kind"] = "star", ["pts"] = new List<object> { 0.1, 0.1 } }));
+                var big = new Plant { Name = "x", MapSize = 2.5 };
+                Eq("植物の大きさ: 保存", 2.5, Plant.FromJson((Dictionary<string, object>)Json.Parse(Json.Serialize(big.ToJson()))).MapSize);
+                Eq("植物の大きさ: 古いデータは 1", 1.0, Plant.FromJson(new Dictionary<string, object> { ["name"] = "x" }).MapSize);
+            }
+
             // アプリの更新
             Eq("更新: タグを読む", "1.2.3", Updater.Text(Updater.ParseTag("v1.2.3")));
             Eq("更新: 2 桁のタグ", "1.2.0", Updater.Text(Updater.ParseTag("v1.2")));
