@@ -99,7 +99,7 @@ namespace GardenZukan
                 var syncTimer = new Timer { Interval = 60_000 };
                 syncTimer.Tick += (s2, e2) => { if (WindowState != FormWindowState.Minimized) PullOtherPc(); };
                 syncTimer.Start();
-                if (settings.UpdateCheck && !Images.Offline && settings.UpdateChecked != DateTime.Today.ToString("yyyy-MM-dd")) CheckUpdate(false);
+                if (settings.UpdateCheck && !Images.Offline) BeginInvoke((Action)(() => CheckUpdate(false)));   // 起動するたびに確かめる
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
                 // exe に写真・メールなどを渡して起動したとき（「送る」メニューやドロップ）
                 if (files != null && files.Length > 0) BeginInvoke((Action)(() => DropFiles(files.Where(File.Exists).ToArray(), null)));
@@ -1185,6 +1185,7 @@ namespace GardenZukan
             catch (Exception ex)
             {
                 if (manual) { lblStatus.Text = ""; MessageBox.Show(this, "確認できませんでした: " + ex.Message, "新しい版を確認", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                else lblStatus.Text = "新しい版を確認できませんでした（" + ex.Message + "）。「…」→「新しい版を確認する」でもう一度確かめられます";
                 return;
             }
             settings.UpdateChecked = DateTime.Today.ToString("yyyy-MM-dd");
@@ -1199,8 +1200,13 @@ namespace GardenZukan
             btnUpdate.Visible = true;
             tips.SetToolTip(btnUpdate, "新しい版 " + r.VersionText + " があります。クリックで変更点を見て更新できます");
             if (manual) ShowUpdate(r);
-            else if (r.Tag != settings.SkipVersion) lblStatus.Text = "新しい版 " + r.VersionText + " があります（上の「⬆ " + r.VersionText + " に更新」から更新できます）";
-            else btnUpdate.Visible = false;
+            else if (r.Tag == settings.SkipVersion) btnUpdate.Visible = false;
+            else
+            {
+                // 起動時に見つけたら、更新の画面をすぐ出す（「この版はとばす」「あとで」も選べる）
+                lblStatus.Text = "新しい版 " + r.VersionText + " があります";
+                if (Visible && !IsDisposed && OwnedForms.Length == 0) ShowUpdate(r);
+            }
         }
 
         void ShowUpdate(ReleaseInfo r)

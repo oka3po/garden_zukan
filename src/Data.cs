@@ -489,7 +489,7 @@ namespace GardenZukan
         public string PlaceName = "";      // 天気予報の場所
         public double Latitude = double.NaN, Longitude = double.NaN;
         public bool WeatherOn = true;
-        public bool UpdateCheck = true;    // 起動時に新しい版を確かめる（1 日 1 回）
+        public bool UpdateCheck = true;    // 起動するたびに新しい版を確かめる
         public string UpdateChecked = "";  // 最後に確かめた日（yyyy-MM-dd）
         public string SkipVersion = "";    // 「この版はとばす」にした版
         public double HotDay = 35;         // この最高気温を超える日は、暑さに弱い植物に印を付ける

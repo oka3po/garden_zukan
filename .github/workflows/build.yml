@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # リリースの変更点（前の版からのコミット）を書くため
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -71,5 +73,11 @@ jobs:
             exit 0
           fi
           cd dist && zip -q "../GardenZukan-$tag.zip" GardenZukan.exe README.md && cd ..
+          # 変更点: 前の版のタグから今までのコミットの題名（アプリの更新画面に出る）
+          prev=$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          git fetch --tags -q || true
+          { echo "## 変更点"; echo;
+            if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" >/dev/null; then range="$prev..$GITHUB_SHA"; else range="-n 10 $GITHUB_SHA"; fi
+            git log --no-merges --pretty='- %s' $range | grep -v -i -E '^- (update readme|merge )' ; } > notes.md
           gh release create "$tag" dist/GardenZukan.exe "GardenZukan-$tag.zip" \
-            --target "$GITHUB_SHA" --title "$tag" --generate-notes
+            --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md
