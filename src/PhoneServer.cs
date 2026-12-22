@@ -54,6 +54,11 @@ namespace GardenZukan
             try { listener?.Stop(); } catch { }
         }
 
+        int active;
+        const int MaxConnections = 64;
+        /// <summary>話した文として受け付ける長さ（これより長い分は使わない）</summary>
+        public const int MaxText = 2000;
+
         void Loop()
         {
             while (running)
@@ -61,7 +66,9 @@ namespace GardenZukan
                 TcpClient c;
                 try { c = listener.AcceptTcpClient(); }
                 catch { if (!running) return; Thread.Sleep(200); continue; }
-                ThreadPool.QueueUserWorkItem(_ => Handle(c));
+                // 接続ごとに専用のスレッド（スマホのブラウザが先回りで開く空の接続に、ほかの要求を待たせない）
+                if (Interlocked.Increment(ref active) > MaxConnections) { Interlocked.Decrement(ref active); try { c.Close(); } catch { } continue; }
+                new Thread(() => { try { Handle(c); } finally { Interlocked.Decrement(ref active); } }) { IsBackground = true }.Start();
             }
         }
 
@@ -73,8 +80,8 @@ namespace GardenZukan
             {
                 try
                 {
-                    c.ReceiveTimeout = 15000;
-                    c.SendTimeout = 15000;
+                    c.ReceiveTimeout = 5000;    // 何も送ってこない接続は早めに切る
+                    c.SendTimeout = 10000;
                     var stream = c.GetStream();
                     var remote = (c.Client.RemoteEndPoint as IPEndPoint)?.Address;
                     if (remote == null || !IsHomeNetwork(remote)) { Send(stream, 403, "text/plain", "forbidden"); return; }
@@ -82,11 +89,19 @@ namespace GardenZukan
                     path = path.Split('?')[0];
                     var root = "/" + token;
                     if (method == "GET" && (path == root || path == root + "/"))
-                        Send(stream, 200, "text/html", Page.Replace("__GENRES__", Json.Serialize(Genres().Cast<object>().ToList())));
-                    else if (method == "POST" && path == root + "/parse")
-                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["items"] = Preview(body).Cast<object>().ToList() }));
-                    else if (method == "POST" && path == root + "/add")
-                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["message"] = DoAdd(body) }));
+                        Send(stream, 200, "text/html", Page.Replace("__GENRES__", Json.Serialize(Genres().Cast<object>().ToList()).Replace("</", "<\\/")));
+                    else if (method == "POST" && (path == root + "/parse" || path == root + "/add"))
+                    {
+                        object result;
+                        try
+                        {
+                            result = path.EndsWith("/parse")
+                                ? new Dictionary<string, object> { ["items"] = Preview(body.Length > MaxText ? body.Substring(0, MaxText) : body).Take(60).Cast<object>().ToList() }
+                                : new Dictionary<string, object> { ["message"] = DoAdd(body) };
+                        }
+                        catch (Exception ex) { Send(stream, 400, "application/json", Json.Serialize(new Dictionary<string, object> { ["error"] = "うまく受け取れませんでした（" + ex.GetType().Name + "）" })); return; }
+                        Send(stream, 200, "application/json", Json.Serialize(result));
+                    }
                     else if (method == "GET" && path == root + "/icon.svg")
                         Send(stream, 200, "image/svg+xml", Icon);
                     else
@@ -110,7 +125,7 @@ namespace GardenZukan
                     };
                     if (c.Name.Length > 0 && c.Name.Length <= 60 && c.Cultivar.Length <= 60) list.Add(c);
                 }
-            if (list.Count == 0) return "登録する植物がありません";
+            if (list.Count == 0) return "登録する植物がありません（名前は 60 文字まで）";
             if (list.Count > 50) list = list.Take(50).ToList();
             var msg = Add(list);
             Logged?.Invoke(msg);
@@ -172,7 +187,7 @@ namespace GardenZukan
         {
             var body = Encoding.UTF8.GetBytes(text);
             if (!type.Contains("charset")) type += "; charset=utf-8";
-            var status = code == 200 ? "OK" : code == 403 ? "Forbidden" : "Not Found";
+            var status = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : "Not Found";
             var head = "HTTP/1.1 " + code + " " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + body.Length +
                 "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
             var h = Encoding.ASCII.GetBytes(head);
@@ -256,7 +271,7 @@ button:disabled{background:var(--line);color:var(--dim)}
 </style></head><body>
 <h1>🌱 話して登録</h1>
 <p class=""note"">入力欄をタップして、キーボードの <b>🎤 マイク</b>で「アジサイのアナベルと、バラのアイスバーグと、ミモザ」のように話してください。「と」「、」「それから」で区切ると、いくつでもまとめて登録できます。植物名・品種名・ジャンルは自動で入ります。</p>
-<textarea id=""t"" placeholder=""ここをタップしてマイクで話す"" autofocus></textarea>
+<textarea id=""t"" maxlength=""2000"" placeholder=""ここをタップしてマイクで話す"" autofocus></textarea>
 <div class=""items"" id=""items""></div>
 <button id=""add"" disabled>登録する</button>
 <div class=""msg"" id=""msg""></div>
@@ -271,7 +286,7 @@ t.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(preview,450
 async function preview(){
   const text=t.value.trim(),my=++seq;
   if(!text){items=[];render();return}
-  try{const r=await fetch(base+'/parse',{method:'POST',body:text});const j=await r.json();if(my!==seq)return;items=j.items.map(x=>Object.assign(x,{on:!x.dup}));render()}
+  try{const r=await fetch(base+'/parse',{method:'POST',body:text});const j=await r.json();if(my!==seq)return;if(j.error){show(j.error,true);return}items=j.items.map(x=>Object.assign(x,{on:!x.dup}));render()}
   catch(e){show(offline,true)}
 }
 function render(){
@@ -298,6 +313,7 @@ btn.onclick=async()=>{
   btn.disabled=true;
   try{
     const r=await fetch(base+'/add',{method:'POST',body:JSON.stringify({items:list})});const j=await r.json();
+    if(j.error){show(j.error,true);btn.disabled=false;return}
     show('✓ '+j.message+'。続けて次を話せます。');
     const h=document.createElement('div');h.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+'  '+list.map(x=>x.name+(x.cultivar?'「'+x.cultivar+'」':'')).join('、');hist.prepend(h);
     t.value='';items=[];render();t.focus();

@@ -18,6 +18,7 @@ namespace GardenZukan
             public double? Cold;        // 耐えられる最低気温
             public int[] Flowers = new int[0];
             internal string[] Terms = new string[0];   // 名前・別名を照合用に正規化したもの
+            public bool HasTerm(string normalized) => Array.IndexOf(Terms, normalized) >= 0;
             public override string ToString() => Name;
         }
 

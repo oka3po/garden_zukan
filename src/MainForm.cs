@@ -50,6 +50,7 @@ namespace GardenZukan
         DetailView detail;
         SplitContainer split1, split2;
         Label lblTitle, lblSub, lblEmpty;
+        Control emptyBox, emptyButtons;
         FlowLayoutPanel titleChips;
         TextBox txtSearch;
         ComboBox cmbSort;
@@ -101,6 +102,7 @@ namespace GardenZukan
                 var syncTimer = new Timer { Interval = 60_000 };
                 syncTimer.Tick += (s2, e2) => { if (WindowState != FormWindowState.Minimized) PullOtherPc(); };
                 syncTimer.Start();
+                if (Store.LoadProblem != null) MessageBox.Show(this, Store.LoadProblem, "植物のデータ", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 if (settings.PhoneOn && StartPhone() is string phoneErr) lblStatus.Text = "スマホからの登録を始められませんでした: " + phoneErr;
                 if (settings.UpdateCheck && !Images.Offline) BeginInvoke((Action)(() => CheckUpdate(false)));   // 起動するたびに確かめる
                 if (plants.Count == 0) lblStatus.Text = "ようこそ。「追加」か「取り込み」から、持っている植物を登録しましょう";
@@ -263,9 +265,26 @@ namespace GardenZukan
             };
             cards.DragDrop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) DropFiles(files, cards.GetItemAt(cards.PointToClient(new Point(e.X, e.Y)))?.Tag as Plant); };
             lblEmpty = Ui.EmptyLabel();
+            lblEmpty.Dock = DockStyle.None; lblEmpty.AutoSize = true; lblEmpty.Visible = true; lblEmpty.Anchor = AnchorStyles.None; lblEmpty.Margin = new Padding(0, 0, 0, 14); lblEmpty.MaximumSize = new Size(520, 0);
+            // 植物がないとき・当てはまらないときの案内（カードの一覧の代わりに出す）
+            var firstSteps = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.None, WrapContents = false, Margin = new Padding(0) };
+            Button Step(string text, Action a, bool primary = false) { var b = Ui.Button(text, primary); b.Margin = new Padding(6, 0, 6, 0); b.Click += (s2, e2) => a(); return b; }
+            firstSteps.Controls.Add(Step("🎤 話して登録", AddByVoice, true));
+            firstSteps.Controls.Add(Step("📱 スマホから話して登録", OpenPhone));
+            firstSteps.Controls.Add(Step("リストから取り込む", () => AddList()));
+            firstSteps.Controls.Add(Step("1 つ追加", AddPlant));
+            emptyButtons = firstSteps;
+            var emptyTable = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Visible = false };
+            emptyTable.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            emptyTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            emptyTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            emptyTable.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            emptyTable.Controls.Add(lblEmpty, 0, 1);
+            emptyTable.Controls.Add(firstSteps, 0, 2);
+            emptyBox = emptyTable;
             var cardHost = new Panel { Dock = DockStyle.Fill };
+            cardHost.Controls.Add(emptyTable);
             cardHost.Controls.Add(cards);
-            cardHost.Controls.Add(lblEmpty);
             center.Controls.Add(head, 0, 0);
             center.Controls.Add(cardHost, 0, 1);
 
@@ -527,10 +546,12 @@ namespace GardenZukan
             foreach (var p in shown) cards.Items.Add(MakeCard(p));
             cards.EndUpdate();
             UpdateHeader(shown);
-            lblEmpty.Visible = shown.Count == 0;
+            emptyBox.Visible = shown.Count == 0;
+            cards.Visible = shown.Count > 0;
+            emptyButtons.Visible = plants.Count == 0;
             lblEmpty.Text = plants.Count == 0
-                ? "まだ植物がありません\n\n上の「追加」から 1 つずつ、「取り込み」からメール・ブックマーク・商品タグの写真で\nまとめて登録できます"
-                : "当てはまる植物がありません";
+                ? "まだ植物がありません\n\n「アジサイのアナベルと、バラのアイスバーグ」のように話すと、いくつでもまとめて登録できます。購入履歴のリストや、ブックマーク・商品タグの写真からも取り込めます。"
+                : searchText != "" ? "「" + searchText + "」に当てはまる植物がありません" : "当てはまる植物がありません";
             var again = cards.Items.FirstOrDefault(c => c.Tag == keep) ?? (cards.Items.Count > 0 ? cards.Items[0] : null);
             if (again != null) { cards.Select(again); cards.EnsureVisible(again); }
             fillingCards = false;
@@ -1288,7 +1309,8 @@ namespace GardenZukan
             using (var d = new SaveFileDialog { Filter = "CSV（Excel で開けます）|*.csv", FileName = "ガーデニング図鑑_" + DateTime.Today.ToString("yyyyMMdd") + ".csv" })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                string Q(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
+                // Excel が式として実行しないように、= + @ で始まる値は ' を付ける
+                string Q(string s) { s = s ?? ""; if (s.Length > 0 && "=+@".IndexOf(s[0]) >= 0) s = "'" + s; return "\"" + s.Replace("\"", "\"\"") + "\""; }
                 var sb = new StringBuilder();
                 sb.AppendLine("植物名,品種名,ジャンル,状態,耐暑性,耐寒温度,花の時期,咲いた月,日当たり,場所,購入日,お店,価格,購入回数,購入ページ,取り込み元,写真の枚数,最後の水やり,メモ");
                 foreach (var p in Sort(plants))

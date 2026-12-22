@@ -44,6 +44,10 @@ namespace GardenZukan
                 Eq("話して登録: 続けて言った品種", "アジサイ=アナベル", Spoken("アジサイアナベル"));
                 Eq("話して登録: ローズマリーは分けない", "ローズマリー", Spoken("ローズマリー"));
                 Eq("話して登録: 空", "", Spoken("登録して"));
+                Eq("話して登録: 区切りなしで続けて言う", "アジサイ=アナベル / バラ=アイスバーグ", Spoken("アジサイ アナベル バラ アイスバーグ"));
+                Eq("話して登録: 「の木」「の苗」は外す", "シマトネリコ / オリーブ", Spoken("シマトネリコと、オリーブの木"));
+                Eq("話して登録: 「、」のあとの品種名", "バラ=ジュビレ・デュ・プリンス・ドゥ・モナコ", Spoken("バラ、ジュビレ・デュ・プリンス・ドゥ・モナコ"));
+                Eq("話して登録: 「と」で並べた野菜は別々", "トマト / ナス / キュウリ", Spoken("トマトとナスとキュウリの苗"));
                 Eq("スマホ: 家のネットワーク 192.168", true, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("192.168.1.5")));
                 Eq("スマホ: Tailscale", true, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("100.101.2.3")));
                 Eq("スマホ: 外のアドレスは断る", false, PhoneServer.IsHomeNetwork(System.Net.IPAddress.Parse("8.8.8.8")));
@@ -284,6 +288,53 @@ namespace GardenZukan
                 {
                     Store.Dir = dirBefore; Store.LocalDir = localBefore;
                     try { Directory.Delete(shareTmp, true); } catch { }
+                }
+            }
+
+            // 壊れたデータ: 控えから戻し、良い控えを壊れたもので上書きしない
+            {
+                var dirBefore = Store.Dir; var localBefore = Store.LocalDir; var problemBefore = Store.LoadProblem;
+                var brokenTmp = Path.Combine(Path.GetTempPath(), "gz-broken-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                try
+                {
+                    Store.Dir = Store.LocalDir = brokenTmp;
+                    Directory.CreateDirectory(brokenTmp);
+                    Store.LoadProblem = null;
+                    Store.Save(new List<Plant> { new Plant { Name = "A" }, new Plant { Name = "B" } });
+                    var pj = Path.Combine(brokenTmp, "plants.json");
+                    File.Copy(pj, Path.Combine(brokenTmp, "plants.backup.json"), true);
+                    File.SetLastWriteTime(Path.Combine(brokenTmp, "plants.backup.json"), DateTime.Today.AddDays(-1));
+                    var text = File.ReadAllText(pj);
+                    File.WriteAllText(pj, text.Substring(0, text.Length / 2));   // 同期の途中などで切れた
+                    var got = Store.Load();
+                    Eq("壊れたデータ: 控えから戻す", "A,B", string.Join(",", got.Select(x => x.Name)));
+                    Eq("壊れたデータ: 知らせる", true, Store.LoadProblem != null);
+                    got.Add(new Plant { Name = "C" }); Store.Save(got);
+                    Eq("壊れたデータ: 保存できる", "A,B,C", string.Join(",", Store.Load().Select(x => x.Name)));
+                    File.WriteAllText(pj, "{\"plants\": [");
+                    File.SetLastWriteTime(Path.Combine(brokenTmp, "plants.backup.json"), DateTime.Today.AddDays(-1));
+                    Store.Save(new List<Plant> { new Plant { Name = "X" } });
+                    Eq("壊れたデータ: 控えを壊れたもので上書きしない", true, File.ReadAllText(Path.Combine(brokenTmp, "plants.backup.json")).Contains("\"A\""));
+                    // 設定（庭マップ）も
+                    Store.LoadProblem = null;
+                    var bset = new Settings(); bset.Maps.Add(GardenMap.New("南側")); bset.Save();
+                    var sj = Path.Combine(brokenTmp, "settings.json");
+                    File.WriteAllText(sj, File.ReadAllText(sj) + " ");   // 変更して控えを作らせる
+                    File.SetLastWriteTime(sj, DateTime.Today.AddDays(-1));
+                    bset.PlaceName = "町田"; bset.Save();   // ここで控えができる
+                    File.WriteAllText(sj, "{\"maps\": [ {");
+                    var st2 = Settings.Load();
+                    Eq("壊れた設定: 控えから庭マップを戻す", "南側", string.Join(",", st2.Maps.Select(x => x.Name)));
+                    Eq("壊れた設定: 知らせる", true, Store.LoadProblem != null);
+                    // 書き込み途中で止まった（.tmp だけ残った）
+                    Store.Save(new List<Plant> { new Plant { Name = "T" } });
+                    File.Move(pj, pj + ".tmp");
+                    Eq("書き込み途中: .tmp から戻す", "T", string.Join(",", Store.Load().Select(x => x.Name)));
+                }
+                finally
+                {
+                    Store.Dir = dirBefore; Store.LocalDir = localBefore; Store.LoadProblem = problemBefore;
+                    try { Directory.Delete(brokenTmp, true); } catch { }
                 }
             }
 

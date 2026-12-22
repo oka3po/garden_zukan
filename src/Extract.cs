@@ -367,6 +367,7 @@ namespace GardenZukan
             s = Regex.Replace(s, @"(?<=[^\p{IsHiragana}\s、])の(?=[^\p{IsHiragana}\s、])", " ");
             foreach (var part in Regex.Split(s, @"[、,，。\.\n\r;；/／]+"))
             {
+                var partStart = list.Count;
                 // 「と」「や」で分ける。ひらがな同士の間（ほととぎす など）や、1 文字になるところでは分けない
                 var tok = Regex.Split(part, "([とや])");
                 var cur = tok[0];
@@ -381,8 +382,28 @@ namespace GardenZukan
                     else cur += tok[i] + next;
                 }
                 AddSpoken(list, cur);
+                // 「バラ、ジュビレ・デュ・プリンス・ドゥ・モナコ」: 「、」の前が植物名だけで、後ろが同じ植物の品種名なら 1 つにする（「と」では分けたまま）
+                if (partStart > 0 && list.Count > partStart && TryJoin(list[partStart - 1], list[partStart]) is string joined)
+                {
+                    list[partStart - 1] = joined;
+                    list.RemoveAt(partStart);
+                }
             }
             return list;
+        }
+
+        static string TryJoin(string a, string b)
+        {
+            if (a.Contains(" ") || b.Contains(" ") || !IsTerm(a) || IsTerm(b)) return null;
+            var ea = Catalog.Match(a);
+            return ea != null && ea == Catalog.Match(b) ? a + " " + b : null;
+        }
+
+        /// <summary>図鑑の名前・別名そのもの（アジサイ・バラ・アナベルなど）か</summary>
+        static bool IsTerm(string word)
+        {
+            var e = Catalog.Match(word);
+            return e != null && IsPlantNameWord(word);
         }
 
         static bool IsHira(char c) => c >= 'ぁ' && c <= 'ゖ';
@@ -393,7 +414,43 @@ namespace GardenZukan
             // 終わりの「を」「も」「は」など
             t = Regex.Replace(t, @"(?<=[^\p{IsHiragana}])[をもはがねとや]$", "").Trim();
             t = t.Trim('「', '」', '"', '\'', ' ', '・');
-            if (t.Length >= 2) list.Add(t);
+            // 「オリーブの木」「トマトの苗」の「木」「苗」は名前ではない
+            var d = Regex.Replace(t, @"\s*(苗木|苗|木|鉢植え|寄せ植え|鉢|株|ポット苗|ポット)$", "").Trim();
+            if (d.Length >= 2) t = d;
+            if (t.Length < 2) return;
+            // 区切りなしで続けて言った「アジサイ アナベル バラ アイスバーグ」: 別の植物の名前が来たら分ける
+            var words = t.Split(' ');
+            var cur = new List<string> { words[0] };
+            for (var i = 1; i < words.Length; i++)
+            {
+                var w = words[i];
+                var split = false;
+                if (IsPlantNameWord(w))
+                {
+                    var joined = string.Join("", cur) + w;
+                    var sameAsJoined = Catalog.Match(joined) is Catalog.Entry je && je.HasTerm(Catalog.Normalize(joined));
+                    var curEntry = Catalog.Match(string.Join(" ", cur));
+                    var wEntry = Catalog.Match(w);
+                    split = !sameAsJoined && (cur.Count >= 2 || curEntry != null && wEntry != null && curEntry != wEntry);
+                }
+                if (split) { list.Add(string.Join(" ", cur)); cur = new List<string>(); }
+                cur.Add(w);
+            }
+            list.Add(string.Join(" ", cur));
+        }
+
+        /// <summary>植物の名前（属・種）を表す言葉か（アジサイ・バラ・オリーブなど。アイスバーグのような品種名だけの別名は除く）</summary>
+        static bool IsPlantNameWord(string w)
+        {
+            var n = Catalog.Normalize(w);
+            if (n.Length < 2) return false;
+            foreach (var e in Catalog.Entries)
+            {
+                if (!e.HasTerm(n)) continue;
+                var name = Catalog.Normalize(Regex.Replace(e.Name, @"（.*?）|\(.*?\)", ""));
+                if (name == n || name.EndsWith(n) || name.StartsWith(n)) return true;
+            }
+            return Catalog.Entries.Any(e => Catalog.Normalize(Regex.Replace(e.Name, @"（.*?）|\(.*?\)", "")) == n);
         }
 
         /// <summary>話した文から、登録する植物の候補を作る（植物名・品種名・ジャンルは自動）</summary>

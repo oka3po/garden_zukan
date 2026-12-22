@@ -354,9 +354,13 @@ namespace GardenZukan
         public static bool Reload(List<Plant> plants)
         {
             if (!ChangedOnDisk) return false;
-            List<Plant> disk;
-            try { disk = ReadFile(DataFile); }
-            catch { return false; }   // 同期の途中で読めないことがある（次の機会に）
+            List<Plant> disk = null;
+            for (var attempt = 0; disk == null && attempt < 3; attempt++)
+            {
+                disk = TryRead(DataFile);   // 同期の途中で読めないことがある（少し待ってもう一度）
+                if (disk == null && attempt < 2) System.Threading.Thread.Sleep(300);
+            }
+            if (disk == null) return false;
             foreach (var p in plants) p.Tidy();
             var merged = Merge(baseJson, plants, disk);
             var changed = merged.Count != plants.Count || merged.Where((p, i) => !ReferenceEquals(p, plants[i])).Any();
@@ -368,22 +372,49 @@ namespace GardenZukan
             return changed;
         }
 
+        /// <summary>読み込みで困ったこと（壊れていて控えから戻したなど）。起動時に知らせる。なければ null</summary>
+        public static string LoadProblem;
+
+        static void Problem(string msg) => LoadProblem = LoadProblem == null ? msg : LoadProblem + "\n\n" + msg;
+
         public static List<Plant> Load()
         {
-            try
+            var tmp = DataFile + ".tmp";
+            var backup = Path.Combine(Dir, "plants.backup.json");
+            // 書き込みの途中で止まった（plants.json がなく .tmp だけある）
+            if (!File.Exists(DataFile) && File.Exists(tmp) && TryRead(tmp) != null)
             {
-                if (!File.Exists(DataFile)) { Remember(new Plant[0]); return new List<Plant>(); }
-                var list = ReadFile(DataFile);
-                Remember(list);
-                return list;
+                try { File.Move(tmp, DataFile); } catch { }
             }
-            catch (Exception ex)
+            if (!File.Exists(DataFile)) { Remember(new Plant[0]); return new List<Plant>(); }
+            for (var attempt = 0; ; attempt++)
             {
-                // 壊れていたら控えを残して、空から始める
-                try { File.Copy(DataFile, DataFile + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss")); } catch { }
-                System.Diagnostics.Debug.WriteLine(ex);
+                var list = TryRead(DataFile);
+                if (list != null) { Remember(list); return list; }
+                if (attempt >= 2) break;
+                System.Threading.Thread.Sleep(400);   // 同期の途中なら少し待つ
             }
+            // 壊れていた: 壊れたものを残して、控えから戻す
+            var broken = DataFile + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+            try { File.Copy(DataFile, broken, true); } catch { }
+            var fromBackup = File.Exists(backup) ? TryRead(backup) : null;
+            if (fromBackup != null)
+            {
+                try { File.Copy(backup, DataFile, true); } catch { }
+                Problem("植物のデータ（plants.json）が壊れていたので、" + File.GetLastWriteTime(backup).ToString("M 月 d 日") + "の控え（" + fromBackup.Count + " 種類）から戻しました。\n" +
+                    "壊れたファイルは " + Path.GetFileName(broken) + " として残してあります。");
+                Remember(fromBackup);
+                return fromBackup;
+            }
+            Problem("植物のデータ（plants.json）が壊れていて、読めませんでした。控えもありません。\n" +
+                "壊れたファイルは " + Path.GetFileName(broken) + " として残してあります。");
+            Remember(new Plant[0]);
             return new List<Plant>();
+        }
+
+        static List<Plant> TryRead(string file)
+        {
+            try { return ReadFile(file); } catch { return null; }
         }
 
         /// <summary>保存のときに、ほかの PC の変更をまとめ込んだら呼ばれる（一覧を描き直す）</summary>
@@ -400,12 +431,18 @@ namespace GardenZukan
             File.WriteAllText(tmp, Json.Serialize(root), new UTF8Encoding(false));
             if (File.Exists(DataFile))
             {
-                // 1 日 1 回、前の内容を控えておく
+                // 1 日 1 回、前の内容を控えておく（読めるものだけ。壊れたもので良い控えを消さない）
                 var backup = Path.Combine(Dir, "plants.backup.json");
-                if (!File.Exists(backup) || File.GetLastWriteTime(backup).Date != DateTime.Today) File.Copy(DataFile, backup, true);
-                File.Delete(DataFile);
+                if ((!File.Exists(backup) || File.GetLastWriteTime(backup).Date != DateTime.Today) && TryRead(DataFile) != null) File.Copy(DataFile, backup, true);
+                // 入れ替えは一度に（途中で止まっても、どちらかが必ず残る）
+                try { File.Replace(tmp, DataFile, null); }
+                catch (Exception)
+                {
+                    File.Delete(DataFile);
+                    File.Move(tmp, DataFile);
+                }
             }
-            File.Move(tmp, DataFile);
+            else File.Move(tmp, DataFile);
             Remember(plants);
         }
 
@@ -510,6 +547,7 @@ namespace GardenZukan
 
         static string FilePath => Path.Combine(Store.Dir, "settings.json");
         static string LocalPath => Path.Combine(Store.LocalDir, "settings.local.json");
+        static string BackupPath => Path.Combine(Store.Dir, "settings.backup.json");
 
         /// <summary>PC ごとの設定（共有フォルダを使うときも、この PC にだけ保存する）</summary>
         public static readonly string[] LocalKeys = { "x", "y", "w", "h", "split1", "split2", "maximized", "theme", "cardSize", "listFolder", "updateChecked", "phoneOn", "phonePort", "phoneToken" };
@@ -534,6 +572,22 @@ namespace GardenZukan
         {
             var s = new Settings();
             var d = ReadDict(FilePath);
+            if (d == null && File.Exists(FilePath))
+            {
+                System.Threading.Thread.Sleep(400);   // 同期の途中ならもう一度
+                d = ReadDict(FilePath);
+            }
+            if (d == null && File.Exists(FilePath))
+            {
+                // 壊れていた: 残して、控えから戻す（庭マップや図形を失わない）
+                var broken = FilePath + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                try { File.Copy(FilePath, broken, true); } catch { }
+                d = ReadDict(BackupPath);
+                if (d != null) try { File.Copy(BackupPath, FilePath, true); } catch { }
+                var msg = "設定（settings.json）が壊れていたので、" + (d != null ? File.GetLastWriteTime(BackupPath).ToString("M 月 d 日") + "の控えから戻しました。" : "はじめの設定で始めます（控えがありません）。") +
+                    "\n壊れたファイルは " + Path.GetFileName(broken) + " として残してあります。";
+                Store.LoadProblem = Store.LoadProblem == null ? msg : Store.LoadProblem + "\n\n" + msg;
+            }
             if (d != null) { try { Read(s, d); } catch { } }
             s.Remember(d ?? new Dictionary<string, object>());
             // PC ごとの設定（共有をやめたあとも、窓の位置などを引き継ぐ）
@@ -655,8 +709,14 @@ namespace GardenZukan
                 else if (File.Exists(LocalPath)) File.Delete(LocalPath);   // 全部 settings.json に書くので、古い控えは消す
                 var tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, Json.Serialize(d), new UTF8Encoding(false));
-                if (File.Exists(FilePath)) File.Delete(FilePath);
-                File.Move(tmp, FilePath);
+                if (File.Exists(FilePath))
+                {
+                    // 1 日 1 回、読める設定を控えておく
+                    if ((!File.Exists(BackupPath) || File.GetLastWriteTime(BackupPath).Date != DateTime.Today) && ReadDict(FilePath) != null) File.Copy(FilePath, BackupPath, true);
+                    try { File.Replace(tmp, FilePath, null); }
+                    catch (Exception) { File.Delete(FilePath); File.Move(tmp, FilePath); }
+                }
+                else File.Move(tmp, FilePath);
                 Remember(d);
             }
             catch { }
