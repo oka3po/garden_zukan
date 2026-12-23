@@ -291,6 +291,33 @@ namespace GardenZukan
                 }
             }
 
+            // 品種名だけで登録
+            {
+                var none = new List<Plant>();
+                string First(string t, List<Plant> have = null, string last = "") => CultivarSearch.Find(t, have ?? none, genres, last).FirstOrDefault()?.Label ?? "";
+                Eq("品種名: データの件数 > 800", true, CultivarSearch.Count > 800);
+                Eq("品種名: 図鑑にないキーなし", "", string.Join(",", CultivarSearch.UnknownKeys()));
+                Eq("品種名: アイスバーグ", "バラ「アイスバーグ」", First("アイスバーグ"));
+                Eq("品種名: 途中まで", "バラ「ピエール・ドゥ・ロンサール」", First("ピエール"));
+                Eq("品種名: ひらがな", "アジサイ「アナベル」", First("あなべる"));
+                Eq("品種名: ヴァ・長音の違い", "クレマチス「ドクターラッペル」", First("ドクタラペル"));
+                Eq("品種名: 1 文字違い", "バラ「ボスコベル」", First("ボスコペル"));
+                Eq("品種名: 同じ品種名の別の植物も出す", true, CultivarSearch.Find("スノーフレーク", none, genres).Select(h => h.Name).Intersect(new[] { "クレマチス", "カシワバアジサイ" }).Count() == 2);
+                Eq("品種名: 直前と同じ植物を先に", "カシワバアジサイ「スノーフレーク」", First("スノーフレーク", null, "カシワバアジサイ"));
+                Eq("品種名: 植物名も打ったとき", "バラ「アイスバーグ」", First("バラ アイスバーグ"));
+                Eq("品種名: 植物名だけ", "ミモザ", First("ミモザ"));
+                Eq("品種名: 空", 0, CultivarSearch.Find(" ", none, genres).Count);
+                var unknown = CultivarSearch.Find("ほげほげ姫", none, genres, "クレマチス");
+                Eq("品種名: 知らない品種は植物を選ぶ", "クレマチス「ほげほげ姫」", unknown[0].Label);
+                Eq("品種名: 知らない品種の印", true, unknown.All(h => h.Guess));
+                var entry = CultivarSearch.Find("ウィンチェスター", none, genres)[0].Entry;
+                Eq("品種名: 図鑑の項目", "shrubrose", entry?.Key);
+                var mine = new List<Plant> { new Plant { Name = "つるバラ", Cultivar = "アンジェラ", Genre = "バラ" }, new Plant { Name = "バラ", Cultivar = "わが家の実生", Genre = "バラ" } };
+                var angela = CultivarSearch.Find("アンジェラ", mine, genres);
+                Eq("品種名: 登録済みは 1 つだけ", "つるバラ「アンジェラ」:True", string.Join(",", angela.Select(h => h.Label + ":" + h.Owned)));
+                Eq("品種名: 自分の植物からも探す", "バラ「わが家の実生」", First("わが家", mine));
+            }
+
             // スマホ: 名札の写真の文字から植物名らしい行
             {
                 var choices = PhoneServer.TagChoices("株式会社〇〇園芸\n価格 598円\nクレマチス\nプリンセス ダイアナ\n日当たりのよい場所で育ててください\n4 901234 567890");

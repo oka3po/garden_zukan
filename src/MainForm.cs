@@ -136,7 +136,7 @@ namespace GardenZukan
             var btnMap = Ui.ToolButton("庭マップ", "pin");
             var btnSettings = Ui.ToolButton("設定", "settings");
             var btnMore = Ui.ToolButton("", "more");
-            tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・話して登録 (Ctrl+Shift+N)・リストでまとめて追加");
+            tips.SetToolTip(btnAdd, "植物を 1 つ追加 (Ctrl+N)・話して登録 (Ctrl+Shift+N)・品種名で登録 (Ctrl+Shift+K)・リストでまとめて追加");
             tips.SetToolTip(btnImport, "リスト（Claude が Gmail の購入履歴から作ったリストなど）・ブラウザのブックマーク・商品タグの写真から取り込みます");
             tips.SetToolTip(btnPhoto, "撮った写真を植物のギャラリーに入れます（選んでいる植物に追加・まとめて振り分け）");
             tips.SetToolTip(btnSettings, "地域の最低気温・天気予報の場所・ジャンルなどの設定");
@@ -154,6 +154,7 @@ namespace GardenZukan
             var addMenu = new ContextMenuStrip();
             ((ToolStripMenuItem)addMenu.Items.Add("植物を 1 つ追加…", null, (s, e) => AddPlant())).ShortcutKeyDisplayString = "Ctrl+N";
             ((ToolStripMenuItem)addMenu.Items.Add("話して登録（いくつでもまとめて）…", null, (s, e) => AddByVoice())).ShortcutKeyDisplayString = "Ctrl+Shift+N";
+            ((ToolStripMenuItem)addMenu.Items.Add("品種名で登録（候補から選ぶ）…", null, (s, e) => AddByCultivar())).ShortcutKeyDisplayString = "Ctrl+Shift+K";
             addMenu.Items.Add("スマホで使う（話して登録・水やり・写真）…", null, (s, e) => OpenPhone());
             addMenu.Items.Add("リストでまとめて追加…", null, (s, e) => AddList());
             btnAdd.Click += (s, e) => addMenu.Show(btnAdd, 0, btnAdd.Height);
@@ -270,6 +271,7 @@ namespace GardenZukan
             var firstSteps = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.None, WrapContents = false, Margin = new Padding(0) };
             Button Step(string text, Action a, bool primary = false) { var b = Ui.Button(text, primary); b.Margin = new Padding(6, 0, 6, 0); b.Click += (s2, e2) => a(); return b; }
             firstSteps.Controls.Add(Step("🎤 話して登録", AddByVoice, true));
+            firstSteps.Controls.Add(Step("品種名で登録", AddByCultivar));
             firstSteps.Controls.Add(Step("📱 スマホで登録", OpenPhone));
             firstSteps.Controls.Add(Step("リストから取り込む", () => AddList()));
             firstSteps.Controls.Add(Step("1 つ追加", AddPlant));
@@ -740,6 +742,7 @@ namespace GardenZukan
             var typing = ActiveControl is TextBoxBase || ActiveControl is ComboBox;
             if (e.Control && e.KeyCode == Keys.F) { txtSearch.Focus(); txtSearch.SelectAll(); e.Handled = true; }
             else if (e.Control && e.Shift && e.KeyCode == Keys.N) { AddByVoice(); e.Handled = true; }
+            else if (e.Control && e.Shift && e.KeyCode == Keys.K) { AddByCultivar(); e.Handled = true; }
             else if (e.Control && e.KeyCode == Keys.N) { AddPlant(); e.Handled = true; }
             else if (e.Control && e.KeyCode == Keys.V && !typing) { Paste(); e.Handled = true; }
             else if (e.KeyCode == Keys.F2 && current != null) { EditPlant(current); e.Handled = true; }
@@ -866,17 +869,25 @@ namespace GardenZukan
         /// <summary>話して（打って）まとめて登録。登録してもこの画面は閉じず、続けて次を話せる</summary>
         void AddByVoice()
         {
-            using (var f = new VoiceAddForm(settings, () => plants, list =>
-            {
-                var (added, again) = AddCandidates(list, true);
-                if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
-                var parts = new List<string>();
-                if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
-                if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
-                lblStatus.Text = string.Join("。", parts);
-                return lblStatus.Text;
-            }))
-                f.ShowDialog(this);
+            using (var f = new VoiceAddForm(settings, () => plants, AddNow)) f.ShowDialog(this);
+        }
+
+        /// <summary>品種名を打って、候補から選んで続けて登録</summary>
+        void AddByCultivar()
+        {
+            using (var f = new CultivarAddForm(settings, () => plants, AddNow)) f.ShowDialog(this);
+        }
+
+        /// <summary>候補をすぐに登録して、結果の文を返す</summary>
+        string AddNow(List<Candidate> list)
+        {
+            var (added, again) = AddCandidates(list, true);
+            if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
+            var parts = new List<string>();
+            if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
+            if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
+            lblStatus.Text = string.Join("。", parts);
+            return lblStatus.Text;
         }
 
         // ------------------------------------------------------------ スマホから話して登録
@@ -901,6 +912,13 @@ namespace GardenZukan
                         ["genre"] = settings.Genres.Contains(c.Genre) ? c.Genre : settings.Genres.Last(),
                         ["entry"] = Catalog.Match(c.Name + " " + c.Cultivar)?.Name ?? "",
                         ["dup"] = Dupes.Find(plants, c.Name, c.Cultivar) != null,
+                    }).ToList())),
+                Suggest = (text, last) => (List<Dictionary<string, object>>)Invoke((Func<List<Dictionary<string, object>>>)(() =>
+                    CultivarSearch.Find(text, plants, settings.Genres, last).Select(h => new Dictionary<string, object>
+                    {
+                        ["name"] = h.Name, ["cultivar"] = h.Cultivar, ["key"] = h.CatalogKey,
+                        ["genre"] = settings.Genres.Contains(h.Genre) ? h.Genre : settings.Genres.Last(),
+                        ["entry"] = h.Entry?.Name ?? "", ["dup"] = h.Owned, ["guess"] = h.Guess,
                     }).ToList())),
                 Add = list => (string)Invoke((Func<string>)(() =>
                 {
@@ -1041,7 +1059,7 @@ namespace GardenZukan
         {
             return new Plant
             {
-                Name = c.Name, Cultivar = c.Cultivar, Genre = c.Genre, Source = c.Source, SourceDetail = c.SourceDetail,
+                Name = c.Name, Cultivar = c.Cultivar, Genre = c.Genre, Source = c.Source, SourceDetail = c.SourceDetail, CatalogKey = c.CatalogKey,
                 Shop = c.Shop, Url = c.Url, PurchasedOn = c.Source == "ブックマーク" ? "" : c.Date, Price = c.Price, Note = c.Note, Location = c.Location,
             };
         }
