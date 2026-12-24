@@ -28,6 +28,8 @@ namespace GardenZukan
 
         /// <summary>話した文から候補を作る（name, cultivar, genre, entry, dup）</summary>
         public Func<string, List<Dictionary<string, object>>> Preview;
+        /// <summary>品種名（と直前に選んだ植物名）から候補を出す</summary>
+        public Func<string, string, List<Dictionary<string, object>>> Suggest;
         /// <summary>登録して、結果の文を返す</summary>
         public Func<List<Candidate>, string> Add;
         public Func<IList<string>> Genres;
@@ -111,6 +113,14 @@ namespace GardenZukan
                         }
                         catch (Exception ex) { Send(stream, 400, "application/json", Json.Serialize(new Dictionary<string, object> { ["error"] = "うまく受け取れませんでした（" + ex.GetType().Name + "）" })); return; }
                         Send(stream, 200, "application/json", Json.Serialize(result));
+                    }
+                    else if (method == "POST" && path == root + "/suggest" && Suggest != null)
+                    {
+                        // 1 行目が品種名、2 行目が直前に選んだ植物名
+                        var lines = body.Split('\n');
+                        var word = lines[0].Trim();
+                        var hits = Suggest(word.Length > 60 ? word.Substring(0, 60) : word, lines.Length > 1 ? lines[1].Trim() : "");
+                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["items"] = hits.Cast<object>().ToList() }));
                     }
                     else if (method == "GET" && path == root + "/icon.svg")
                         Send(stream, 200, "image/svg+xml", Icon);
@@ -238,7 +248,7 @@ namespace GardenZukan
                     string S(string k) => o.TryGetValue(k, out var x) ? Convert.ToString(x)?.Trim() ?? "" : "";
                     var c = new Candidate
                     {
-                        Name = S("name"), Cultivar = S("cultivar"), Genre = S("genre"),
+                        Name = S("name"), Cultivar = S("cultivar"), Genre = S("genre"), CatalogKey = Catalog.Get(S("key")) != null ? S("key") : "",
                         Source = "手動", SourceDetail = "スマホで登録", Date = DateTime.Today.ToString("yyyy-MM-dd"), Checked = true,
                     };
                     if (c.Name.Length > 0 && c.Name.Length <= 60 && c.Cultivar.Length <= 60) list.Add(c);
@@ -410,6 +420,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 .acts{display:flex;gap:6px}.acts button{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:19px;color:var(--text);padding:0}
 .acts button.done{background:#1b2c3a;border-color:var(--blue)}.acts button.bloom.done{background:#3a2232;border-color:#d77fb0}
 .empty{color:var(--sub);text-align:center;padding:30px 0}
+.search.cv{margin:10px 0 0}.choices button small{color:var(--sub)}
 [hidden]{display:none!important}
 </style></head><body>
 <div class=""tabs""><button id=""tabAdd"" class=""on"">🎤 登録</button><button id=""tabList"">🌿 一覧・水やり</button></div>
@@ -417,6 +428,8 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 <h1>話して登録</h1>
 <p class=""note"">入力欄をタップして、キーボードの <b>🎤 マイク</b>で「アジサイのアナベルと、バラのアイスバーグと、ミモザ」のように話してください。「と」「、」で区切ると、いくつでもまとめて登録できます。</p>
 <textarea id=""t"" maxlength=""2000"" placeholder=""ここをタップしてマイクで話す""></textarea>
+<input class=""search cv"" id=""cv"" type=""search"" maxlength=""60"" autocomplete=""off"" placeholder=""品種名だけで探す（例: アイスバーグ）"">
+<div class=""choices"" id=""cvHits""></div>
 <button class=""sub"" id=""tagBtn"">📷 名札・商品タグを撮って登録</button>
 <div class=""choices"" id=""choices""></div>
 <div class=""items"" id=""items""></div>
@@ -437,7 +450,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 const base=location.pathname.replace(/\/$/,''),genres=__GENRES__;
 const $=id=>document.getElementById(id);
 const t=$('t'),box=$('items'),btn=$('add'),msg=$('msg'),hist=$('hist');
-let items=[],timer=null,seq=0,msgTimer=null;
+let items=[],picked=[],timer=null,seq=0,msgTimer=null;
 function show(text,err){msg.textContent=text;msg.className='msg'+(err?' err':'');msg.style.display='block';clearTimeout(msgTimer);msgTimer=setTimeout(()=>msg.style.display='none',err?7000:3500)}
 const offline='パソコンのアプリにつながりません。パソコンでガーデニング図鑑が起動しているか、スマホが同じ Wi-Fi につながっているか確かめてください。';
 async function api(path,opt){const r=await fetch(base+path,opt);const j=await r.json();if(j.error)throw new Error(j.error);return j}
@@ -449,8 +462,8 @@ $('tabAdd').onclick=()=>tab(false);$('tabList').onclick=()=>tab(true);
 t.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(preview,450)});
 async function preview(){
   const text=t.value.trim(),my=++seq;
-  if(!text){items=[];render();return}
-  try{const j=await api('/parse',{method:'POST',body:text});if(my!==seq)return;items=j.items.map(x=>Object.assign(x,{on:!x.dup}));render()}
+  if(!text){items=picked.slice();render();return}
+  try{const j=await api('/parse',{method:'POST',body:text});if(my!==seq)return;items=picked.concat(j.items.map(x=>Object.assign(x,{on:!x.dup})));render()}
   catch(e){fail(e)}
 }
 function render(){
@@ -459,7 +472,7 @@ function render(){
     const d=document.createElement('div');d.className='item'+(it.on?'':' off');
     const cb=document.createElement('input');cb.type='checkbox';cb.checked=it.on;cb.onchange=()=>{it.on=cb.checked;d.classList.toggle('off',!it.on);count()};
     const f=document.createElement('div');f.className='fields';
-    const n=document.createElement('input');n.value=it.name;n.placeholder='植物名';n.oninput=()=>it.name=n.value;
+    const n=document.createElement('input');n.value=it.name;n.placeholder='植物名';n.oninput=()=>{it.name=n.value;it.key=''};
     const c=document.createElement('input');c.value=it.cultivar;c.placeholder='品種名';c.oninput=()=>it.cultivar=c.value;
     const g=document.createElement('select');genres.forEach(x=>{const o=document.createElement('option');o.textContent=x;o.selected=x===it.genre;g.appendChild(o)});g.onchange=()=>it.genre=g.value;
     f.append(n,c,g);
@@ -472,16 +485,34 @@ function render(){
 function count(){const n=items.filter(x=>x.on&&x.name.trim()).length;btn.disabled=n===0;btn.textContent=n?n+' 件を登録する':'登録する'}
 btn.onclick=async()=>{
   clearTimeout(timer);
-  const list=items.filter(x=>x.on&&x.name.trim()).map(x=>({name:x.name,cultivar:x.cultivar,genre:x.genre}));
+  const list=items.filter(x=>x.on&&x.name.trim()).map(x=>({name:x.name,cultivar:x.cultivar,genre:x.genre,key:x.key||''}));
   if(!list.length)return;
   btn.disabled=true;
   try{
     const j=await api('/add',{method:'POST',body:JSON.stringify({items:list})});
     show('✓ '+j.message+'。続けて次を話せます。');
     const h=document.createElement('div');h.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+'  '+list.map(x=>x.name+(x.cultivar?'「'+x.cultivar+'」':'')).join('、');hist.prepend(h);
-    t.value='';items=[];render();$('choices').innerHTML='';listData=null;
+    t.value='';items=[];picked=[];render();$('choices').innerHTML='';listData=null;
   }catch(e){fail(e);btn.disabled=false}
 };
+// ---- 品種名だけで探して、候補をタップで下の一覧に足す
+const cv=$('cv');let cvTimer=null,cvSeq=0,lastName='';
+cv.addEventListener('input',()=>{clearTimeout(cvTimer);cvTimer=setTimeout(suggest,250)});
+async function suggest(){
+  const my=++cvSeq,w=cv.value.trim(),ch=$('cvHits');if(!w){ch.innerHTML='';return}
+  try{
+    const j=await api('/suggest',{method:'POST',body:w+'\n'+lastName});if(my!==cvSeq)return;ch.innerHTML='';
+    j.items.forEach(it=>{const b=document.createElement('button');b.textContent=it.name+(it.cultivar?'「'+it.cultivar+'」':'');
+      if(it.dup||it.guess){const s=document.createElement('small');s.textContent=it.dup?' 登録済み':' として';b.appendChild(s)}
+      b.onclick=()=>pick(it);ch.appendChild(b)});
+    if(!j.items.length)ch.textContent='候補がありません';
+  }catch(e){fail(e)}
+}
+function pick(it){
+  lastName=it.name;cvSeq++;clearTimeout(cvTimer);cv.value='';$('cvHits').innerHTML='';cv.focus();
+  if(picked.some(x=>x.name===it.name&&x.cultivar===it.cultivar)){show('もう下の一覧に入っています');return}
+  it.on=true;picked.push(it);items.splice(picked.length-1,0,it);render();
+}
 // ---- 写真を小さくして送る（スマホの写真は大きいので）
 function shrink(file,max){return new Promise((ok,ng)=>{const u=URL.createObjectURL(file),img=new Image();
   img.onload=()=>{const s=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);

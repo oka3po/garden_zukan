@@ -12,6 +12,7 @@ namespace GardenZukan
         public bool Checked;
         public string Name = "", Cultivar = "", Genre = "", Source = "", SourceDetail = "", Shop = "", Url = "", Date = "", Price = "";
         public string Note = "", Location = "";
+        public string CatalogKey = "";  // 図鑑の項目（空なら名前から自動）
         public string Photo;          // 写真ファイル（商品タグの写真など）
         public string Original = "";  // 元の文（商品名など）
         public int Score;
