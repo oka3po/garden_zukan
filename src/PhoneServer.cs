@@ -30,6 +30,12 @@ namespace GardenZukan
         public Func<string, List<Dictionary<string, object>>> Preview;
         /// <summary>品種名（と直前に選んだ植物名）から候補を出す</summary>
         public Func<string, string, List<Dictionary<string, object>>> Suggest;
+        /// <summary>名札の文字（読めなければ null）と撮った日時から候補を作る（name, cultivar, genre, entry, dup, same, lines）</summary>
+        public Func<string, DateTime, Dictionary<string, object>> ReadTag;
+        /// <summary>名札の行を選んだとき（行, 今の植物名）の候補（name, cultivar, genre, entry, dup, same）</summary>
+        public Func<string, string, Dictionary<string, object>> PickLine;
+        /// <summary>写真の文字を読む（省けば Windows の文字認識。確かめ用に差し替えられる）</summary>
+        public Func<string, string> ReadText;
         /// <summary>登録して、結果の文を返す</summary>
         public Func<List<Candidate>, string> Add;
         public Func<IList<string>> Genres;
@@ -62,6 +68,34 @@ namespace GardenZukan
         {
             running = false;
             try { listener?.Stop(); } catch { }
+            lock (tags) { foreach (var x in tags) try { File.Delete(x.file); } catch { } tags.Clear(); }
+        }
+
+        // 読んだ名札の写真（登録するまで一時ファイルに置いておき、登録したらギャラリーに入れる）
+        readonly List<(string id, string file, DateTime when)> tags = new List<(string id, string file, DateTime when)>();
+        const int MaxTags = 200;
+
+        string KeepTag(string file, DateTime when)
+        {
+            var id = Guid.NewGuid().ToString("N");
+            lock (tags)
+            {
+                tags.Add((id, file, when));
+                while (tags.Count > MaxTags) { try { File.Delete(tags[0].file); } catch { } tags.RemoveAt(0); }
+            }
+            return id;
+        }
+
+        /// <summary>スマホで写真を撮った日時（アドレスの t=ミリ秒。なければ今）</summary>
+        static DateTime TakenTime(string query)
+        {
+            var m = Regex.Match(query, @"(?:^|&)t=(\d{10,13})");
+            if (m.Success && long.TryParse(m.Groups[1].Value, out var ms))
+            {
+                var t = DateTimeOffset.FromUnixTimeMilliseconds(m.Groups[1].Value.Length == 10 ? ms * 1000 : ms).LocalDateTime;
+                if (t.Year >= 2000 && t <= DateTime.Now.AddDays(1)) return t;
+            }
+            return DateTime.Now;
         }
 
         int active;
@@ -114,6 +148,12 @@ namespace GardenZukan
                         catch (Exception ex) { Send(stream, 400, "application/json", Json.Serialize(new Dictionary<string, object> { ["error"] = "うまく受け取れませんでした（" + ex.GetType().Name + "）" })); return; }
                         Send(stream, 200, "application/json", Json.Serialize(result));
                     }
+                    else if (method == "POST" && path == root + "/line" && PickLine != null)
+                    {
+                        // 1 行目が選んだ名札の行、2 行目が今の植物名
+                        var lines = body.Split('\n');
+                        Send(stream, 200, "application/json", Json.Serialize(PickLine(lines[0].Length > 60 ? lines[0].Substring(0, 60) : lines[0], lines.Length > 1 ? lines[1].Trim() : "")));
+                    }
                     else if (method == "POST" && path == root + "/suggest" && Suggest != null)
                     {
                         // 1 行目が品種名、2 行目が直前に選んだ植物名
@@ -153,29 +193,24 @@ namespace GardenZukan
                         if (tmp == null) { SendError(stream, "画像を読めませんでした"); return; }
                         try
                         {
-                            var when = DateTime.Now;
-                            var m = Regex.Match(query, @"(?:^|&)t=(\d{10,13})");
-                            if (m.Success && long.TryParse(m.Groups[1].Value, out var ms))
-                            {
-                                var t = DateTimeOffset.FromUnixTimeMilliseconds(m.Groups[1].Value.Length == 10 ? ms * 1000 : ms).LocalDateTime;
-                                if (t.Year >= 2000 && t <= DateTime.Now.AddDays(1)) when = t;
-                            }
+                            var when = TakenTime(query);
                             var msg = AddPhoto(path.Substring((root + "/photo/").Length), tmp, when);
                             if (msg == NotFound) { SendError(stream, msg); return; }
                             Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["message"] = msg }));
                         }
                         finally { try { File.Delete(tmp); } catch { } }
                     }
-                    else if (method == "POST" && path == root + "/tag")
+                    else if (method == "POST" && path == root + "/tag" && ReadTag != null)
                     {
-                        if (!Ocr.Available) { SendError(stream, "このパソコンでは写真の文字を読めません（Windows 10 / 11 の文字認識を使います）。名前を話して登録してください"); return; }
                         var tmp = SaveImage(raw);
                         if (tmp == null) { SendError(stream, "画像を読めませんでした"); return; }
-                        string text;
-                        try { text = Ocr.ReadAsync(tmp).Result; } finally { try { File.Delete(tmp); } catch { } }
-                        var lines = TagChoices(text);
-                        if (lines.Count == 0) { SendError(stream, "文字を読み取れませんでした。名札が大きく写るように撮り直すか、名前を話してください"); return; }
-                        Send(stream, 200, "application/json", Json.Serialize(new Dictionary<string, object> { ["lines"] = lines.Cast<object>().ToList() }));
+                        var when = TakenTime(query);
+                        // 文字を読めなくても、写真は残して名前を打てるようにする
+                        var text = ReadText != null ? ReadText(tmp) : Ocr.Available ? Ocr.ReadAsync(tmp).Result : null;
+                        var item = ReadTag(text, when);
+                        item["photo"] = KeepTag(tmp, when);
+                        item["canRead"] = ReadText != null || Ocr.Available;
+                        Send(stream, 200, "application/json", Json.Serialize(item));
                     }
                     else
                         Send(stream, 404, "text/plain; charset=utf-8", "アドレスが違います。パソコンのアプリの「追加」→「スマホで使う」の QR コードを読み取ってください。");
@@ -231,14 +266,6 @@ namespace GardenZukan
             finally { bigWork.Release(); }
         }
 
-        /// <summary>名札の写真の文字から、植物名らしい行を上から（最大 6 行）</summary>
-        public static List<string> TagChoices(string ocrText)
-        {
-            return Extract.TagLines(ocrText ?? "")
-                .Where(l => l.Length <= 40 && Regex.IsMatch(l, @"[\p{IsKatakana}\p{IsCJKUnifiedIdeographs}A-Za-z]{2,}"))
-                .Take(6).ToList();
-        }
-
         string DoAdd(string body)
         {
             var list = new List<Candidate>();
@@ -251,11 +278,18 @@ namespace GardenZukan
                         Name = S("name"), Cultivar = S("cultivar"), Genre = S("genre"), CatalogKey = Catalog.Get(S("key")) != null ? S("key") : "",
                         Source = "手動", SourceDetail = "スマホで登録", Date = DateTime.Today.ToString("yyyy-MM-dd"), Checked = true,
                     };
+                    lock (tags)
+                    {
+                        var tag = tags.FirstOrDefault(x => x.id == S("photo"));
+                        if (tag.file != null && File.Exists(tag.file)) { c.Photo = tag.file; c.PhotoTaken = tag.when; c.Date = tag.when.ToString("yyyy-MM-dd"); c.Source = "商品タグ"; }
+                    }
                     if (c.Name.Length > 0 && c.Name.Length <= 60 && c.Cultivar.Length <= 60) list.Add(c);
                 }
             if (list.Count == 0) return "登録する植物がありません（名前は 60 文字まで）";
             if (list.Count > 50) list = list.Take(50).ToList();
             var msg = Add(list);
+            lock (tags)
+                foreach (var c in list.Where(x => x.Photo != null)) { try { File.Delete(c.Photo); } catch { } tags.RemoveAll(x => x.file == c.Photo); }
             Logged?.Invoke(msg);
             return msg;
         }
@@ -420,6 +454,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 .acts{display:flex;gap:6px}.acts button{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:19px;color:var(--text);padding:0}
 .acts button.done{background:#1b2c3a;border-color:var(--blue)}.acts button.bloom.done{background:#3a2232;border-color:#d77fb0}
 .empty{color:var(--sub);text-align:center;padding:30px 0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.tagpic{grid-column:1/3;display:flex;gap:10px;align-items:center;font-size:14px;color:var(--sub)}.tagpic img{width:72px;height:72px;object-fit:cover;border-radius:8px}.item .choices{grid-column:1/3;margin:0}
 .search.cv{margin:10px 0 0}.choices button small{color:var(--sub)}
 [hidden]{display:none!important}
 </style></head><body>
@@ -430,8 +465,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 <textarea id=""t"" maxlength=""2000"" placeholder=""ここをタップしてマイクで話す""></textarea>
 <input class=""search cv"" id=""cv"" type=""search"" maxlength=""60"" autocomplete=""off"" placeholder=""品種名だけで探す（例: アイスバーグ）"">
 <div class=""choices"" id=""cvHits""></div>
-<button class=""sub"" id=""tagBtn"">📷 名札・商品タグを撮って登録</button>
-<div class=""choices"" id=""choices""></div>
+<div class=""two""><button class=""sub"" id=""tagBtn"">📷 名札を続けて撮る</button><button class=""sub"" id=""tagPick"">🖼 写真からまとめて</button></div>
 <div class=""items"" id=""items""></div>
 <button class=""big"" id=""add"" disabled>登録する</button>
 <div class=""hist"" id=""hist""></div>
@@ -445,6 +479,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 </section>
 <div class=""msg"" id=""msg""></div>
 <input type=""file"" id=""tagFile"" accept=""image/*"" capture=""environment"" hidden>
+<input type=""file"" id=""tagFiles"" accept=""image/*"" multiple hidden>
 <input type=""file"" id=""photoFile"" accept=""image/*"" hidden>
 <script>
 const base=location.pathname.replace(/\/$/,''),genres=__GENRES__;
@@ -468,33 +503,54 @@ async function preview(){
 }
 function render(){
   box.innerHTML='';
-  items.forEach(it=>{
-    const d=document.createElement('div');d.className='item'+(it.on?'':' off');
-    const cb=document.createElement('input');cb.type='checkbox';cb.checked=it.on;cb.onchange=()=>{it.on=cb.checked;d.classList.toggle('off',!it.on);count()};
-    const f=document.createElement('div');f.className='fields';
-    const n=document.createElement('input');n.value=it.name;n.placeholder='植物名';n.oninput=()=>{it.name=n.value;it.key=''};
-    const c=document.createElement('input');c.value=it.cultivar;c.placeholder='品種名';c.oninput=()=>it.cultivar=c.value;
-    const g=document.createElement('select');genres.forEach(x=>{const o=document.createElement('option');o.textContent=x;o.selected=x===it.genre;g.appendChild(o)});g.onchange=()=>it.genre=g.value;
-    f.append(n,c,g);
-    const e=document.createElement('div');e.className='entry'+(it.dup?' dup':it.entry?'':' none');
-    e.textContent=(it.dup?'登録済み・':'')+(it.entry?'図鑑: '+it.entry:'図鑑にありません（名前だけ登録します）');
-    d.append(cb,f,document.createElement('span'),e);box.appendChild(d);
-  });
+  items.forEach(it=>box.appendChild(make(it)));
   count();
 }
-function count(){const n=items.filter(x=>x.on&&x.name.trim()).length;btn.disabled=n===0;btn.textContent=n?n+' 件を登録する':'登録する'}
+// 1 件分だけ作り直す（ほかの行を直している途中でも、入力を消さない）
+function redraw(it){const old=it.el;if(old&&old.isConnected)old.replaceWith(make(it));count()}
+function make(it){
+  const d=document.createElement('div');it.el=d;d.className='item'+(it.on?'':' off');
+  if(it.url){
+    const p=document.createElement('div');p.className='tagpic';const im=new Image();im.src=it.url;const s=document.createElement('span');
+    s.textContent=it.state==='wait'?'文字を読んでいます…':it.state==='err'?'送れませんでした。':it.name?'':it.canRead===false?'このパソコンでは文字を読めません。植物名を入れてください':'植物名が分かりません。下から選ぶか、入れてください';
+    p.append(im,s);
+    if(it.state==='err'){const r=document.createElement('button');r.className='sub';r.style.width='auto';r.style.margin='0';r.textContent='もう一度';r.onclick=()=>{it.state='wait';redraw(it);queue.push(it);work()};p.append(r)}
+    d.append(p);if(it.state)return d;
+  }
+  const cb=document.createElement('input');cb.type='checkbox';cb.checked=it.on;cb.onchange=()=>{it.on=cb.checked;d.classList.toggle('off',!it.on);count()};
+  const f=document.createElement('div');f.className='fields';
+  const n=document.createElement('input');n.value=it.name;n.placeholder='植物名';n.oninput=()=>{it.name=n.value;it.key='';count()};
+  const c=document.createElement('input');c.value=it.cultivar;c.placeholder='品種名';c.oninput=()=>it.cultivar=c.value;
+  const g=document.createElement('select');genres.forEach(x=>{const o=document.createElement('option');o.textContent=x;o.selected=x===it.genre;g.appendChild(o)});g.onchange=()=>it.genre=g.value;
+  f.append(n,c,g);
+  const e=document.createElement('div');e.className='entry'+(it.dup?' dup':it.entry?'':' none');
+  e.textContent=(it.same?'取り込み済み？・':it.dup?(it.url?'登録済み（写真と購入の記録を追加）・':'登録済み・'):'')+(it.entry?'図鑑: '+it.entry:'図鑑にありません（名前だけ登録します）');
+  d.append(cb,f,document.createElement('span'),e);
+  if(it.lines&&it.lines.length>1||it.lines&&!it.name&&it.lines.length){const ch=document.createElement('div');ch.className='choices';
+    it.lines.forEach(l=>{const b=document.createElement('button');b.textContent=l;b.onclick=()=>useLine(it,l);ch.appendChild(b)});d.append(ch)}
+  return d;
+}
+function count(){const n=items.filter(x=>x.on&&!x.state&&x.name.trim()).length,w=items.filter(x=>x.state==='wait').length;btn.disabled=n===0||w>0;btn.textContent=w?'読み取り中…（残り '+w+' 枚）':n?n+' 件を登録する':'登録する'}
 btn.onclick=async()=>{
   clearTimeout(timer);
-  const list=items.filter(x=>x.on&&x.name.trim()).map(x=>({name:x.name,cultivar:x.cultivar,genre:x.genre,key:x.key||''}));
+  const list=items.filter(x=>x.on&&!x.state&&x.name.trim());
   if(!list.length)return;
   btn.disabled=true;
   try{
-    const j=await api('/add',{method:'POST',body:JSON.stringify({items:list})});
-    show('✓ '+j.message+'。続けて次を話せます。');
-    const h=document.createElement('div');h.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+'  '+list.map(x=>x.name+(x.cultivar?'「'+x.cultivar+'」':'')).join('、');hist.prepend(h);
-    t.value='';items=[];picked=[];render();$('choices').innerHTML='';listData=null;
-  }catch(e){fail(e);btn.disabled=false}
+    // 一度に送るのは 40 件まで。送れた分から一覧を外すので、途中で切れても二重に登録しない
+    let last='';
+    for(let i=0;i<list.length;i+=40){
+      const part=list.slice(i,i+40);
+      const j=await api('/add',{method:'POST',body:JSON.stringify({items:part.map(x=>({name:x.name,cultivar:x.cultivar,genre:x.genre,key:x.key||'',photo:x.photo||''}))})});
+      last=j.message;drop(part);
+      const h=document.createElement('div');h.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+'  '+part.map(x=>x.name+(x.cultivar?'「'+x.cultivar+'」':'')).join('、');hist.prepend(h);
+    }
+    show('✓ '+(list.length>40?list.length+' 件を送りました':last)+'。続けて登録できます。');
+    // 名前がまだの名札だけ残す
+    drop(items.filter(x=>!(x.url&&x.on)));t.value='';render();listData=null;
+  }catch(e){fail(e);render()}
 };
+function drop(list){const s=new Set(list);list.forEach(x=>{if(x.url)URL.revokeObjectURL(x.url)});items=items.filter(x=>!s.has(x));picked=picked.filter(x=>!s.has(x))}
 // ---- 品種名だけで探して、候補をタップで下の一覧に足す
 const cv=$('cv');let cvTimer=null,cvSeq=0,lastName='';
 cv.addEventListener('input',()=>{clearTimeout(cvTimer);cvTimer=setTimeout(suggest,250)});
@@ -518,19 +574,28 @@ function shrink(file,max){return new Promise((ok,ng)=>{const u=URL.createObjectU
   img.onload=()=>{const s=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);
     c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(u);c.toBlob(b=>b?ok(b):ng(new Error('画像を読めませんでした')),'image/jpeg',.85)};
   img.onerror=()=>{URL.revokeObjectURL(u);ng(new Error('画像を読めませんでした'))};img.src=u})}
-// ---- 名札を撮って登録
-$('tagBtn').onclick=()=>$('tagFile').click();
-$('tagFile').onchange=async e=>{
-  const f=e.target.files[0];e.target.value='';if(!f)return;
-  show('名札の文字を読んでいます…');
-  try{
-    const j=await api('/tag',{method:'POST',body:await shrink(f,2000)});
-    const ch=$('choices');ch.innerHTML='';
-    t.value=j.lines[0];preview();
-    if(j.lines.length>1){j.lines.forEach(l=>{const b=document.createElement('button');b.textContent=l;b.onclick=()=>{t.value=l;preview()};ch.appendChild(b)})}
-    show(j.lines.length>1?'読み取りました。違うときは下の候補をタップするか、直してください':'読み取りました。確かめて登録してください');
-  }catch(e){fail(e)}
+// ---- 名札を何枚でも読む（続けて撮る・写真からまとめて選ぶ）。1 枚ずつ順に送る
+$('tagBtn').onclick=()=>$('tagFile').click();$('tagPick').onclick=()=>$('tagFiles').click();
+$('tagFile').onchange=$('tagFiles').onchange=e=>{
+  const fs=[...e.target.files];e.target.value='';if(!fs.length)return;
+  fs.forEach(f=>{const it={file:f,url:URL.createObjectURL(f),state:'wait',on:true,name:'',cultivar:'',genre:genres[genres.length-1]};picked.push(it);items.splice(picked.length-1,0,it);
+    const next=items[picked.length];if(next&&next.el&&next.el.isConnected)next.el.before(make(it));else box.appendChild(make(it));queue.push(it)});
+  count();show(fs.length>1?fs.length+' 枚を読んでいます…':'読んでいます。続けて次の名札を撮れます');work();
 };
+const queue=[];let working=false;
+async function work(){
+  if(working)return;working=true;
+  while(queue.length){
+    const it=queue.shift();
+    try{const j=await api('/tag?t='+(it.file.lastModified||Date.now()),{method:'POST',body:await shrink(it.file,2400)});Object.assign(it,j,{state:'',on:!j.same,file:null})}
+    catch(e){it.state='err';fail(e)}
+    redraw(it);
+  }
+  working=false;
+}
+async function useLine(it,l){
+  try{const j=await api('/line',{method:'POST',body:l+'\n'+it.name});Object.assign(it,j,{key:'',on:true});redraw(it)}catch(e){fail(e)}
+}
 // ---- 一覧・水やり
 let listData=null,loc='',photoFor=null;
 async function loadList(){try{listData=await api('/plants');drawLocs();drawRows()}catch(e){fail(e)}}

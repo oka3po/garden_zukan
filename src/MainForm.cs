@@ -161,7 +161,7 @@ namespace GardenZukan
             var importMenu = new ContextMenuStrip();
             importMenu.Items.Add("リストから（Claude が作ったリストなど）…", Theme.GlyphImage("list", 16, Theme.P.Sub), (s, e) => AddList());
             importMenu.Items.Add("ブラウザのブックマークから…", Theme.GlyphImage("bookmark", 16, Theme.P.Sub), (s, e) => ImportBookmarks());
-            importMenu.Items.Add("商品タグの写真から…", Theme.GlyphImage("camera", 16, Theme.P.Sub), (s, e) => ImportTags(null, null));
+            importMenu.Items.Add("商品タグの写真から（何枚でもまとめて）…", Theme.GlyphImage("camera", 16, Theme.P.Sub), (s, e) => ImportTagBatch());
             importMenu.Items.Add(new ToolStripSeparator());
             importMenu.Items.Add("リストのフォルダに新しいリストがないか確かめる", Theme.GlyphImage("folder", 16, Theme.P.Sub), (s, e) => CheckListFolder(true));
             btnImport.Click += (s, e) => importMenu.Show(btnImport, 0, btnImport.Height);
@@ -881,11 +881,14 @@ namespace GardenZukan
         /// <summary>候補をすぐに登録して、結果の文を返す</summary>
         string AddNow(List<Candidate> list)
         {
+            var had = plants.ToDictionary(p => p, p => p.Photos.Count);
             var (added, again) = AddCandidates(list, true);
-            if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
+            var photos = had.Sum(x => x.Key.Photos.Count - x.Value);   // 登録済みの植物に入れた写真
+            if (added.Count > 0) ShowAfterAdd(added); else { RefreshAll(); detail.ShowPlant(current); }
             var parts = new List<string>();
             if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
             if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
+            if (photos > 0) parts.Add("写真 " + photos + " 枚を登録済みの植物のギャラリーに入れました");
             lblStatus.Text = string.Join("。", parts);
             return lblStatus.Text;
         }
@@ -920,17 +923,25 @@ namespace GardenZukan
                         ["genre"] = settings.Genres.Contains(h.Genre) ? h.Genre : settings.Genres.Last(),
                         ["entry"] = h.Entry?.Name ?? "", ["dup"] = h.Owned, ["guess"] = h.Guess,
                     }).ToList())),
+                ReadTag = (text, when) => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)(() =>
+                {
+                    var t = Extract.FromTag(text, settings.Genres);
+                    var d = PhoneItem(t.Name, t.Cultivar, when);
+                    d["lines"] = t.Lines.Take(6).Cast<object>().ToList();
+                    return d;
+                })),
+                PickLine = (line, now) => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)(() =>
+                {
+                    var (name, cultivar) = Extract.PickLine(line, now, settings.Genres);
+                    return PhoneItem(name, cultivar, DateTime.Today);
+                })),
                 Add = list => (string)Invoke((Func<string>)(() =>
                 {
                     foreach (var c in list) if (!settings.Genres.Contains(c.Genre)) c.Genre = Catalog.GuessGenre(c.Name + " " + c.Cultivar, settings.Genres);
-                    var (added, again) = AddCandidates(list, true);
-                    if (added.Count > 0) ShowAfterAdd(added); else RefreshAll();
-                    var parts = new List<string>();
-                    if (added.Count > 0) parts.Add(string.Join("・", added.Take(3).Select(p => "「" + p.DisplayName + "」")) + (added.Count > 3 ? " ほか " + (added.Count - 3) + " 件" : "") + " を登録しました");
-                    if (again > 0) parts.Add(again + " 件は登録済みの植物の「購入の記録」に入れました");
-                    if (parts.Count == 0) parts.Add("登録済みの植物だけでした");
-                    lblStatus.Text = "スマホから: " + string.Join("。", parts);
-                    return string.Join("。", parts);
+                    var msg = AddNow(list);
+                    if (msg == "") msg = "登録済みの植物だけでした";
+                    lblStatus.Text = "スマホから: " + msg;
+                    return msg;
                 })),
                 Plants = () => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)PhoneList),
                 Cover = id =>
@@ -962,6 +973,19 @@ namespace GardenZukan
             }
             phoneServer = srv;
             return null;
+        }
+
+        /// <summary>スマホの登録の一覧に出す 1 件（名札の写真から）</summary>
+        Dictionary<string, object> PhoneItem(string name, string cultivar, DateTime when)
+        {
+            var genre = Catalog.GuessGenre(name + " " + cultivar, settings.Genres);
+            var have = name == "" ? null : Dupes.Find(plants, name, cultivar);
+            return new Dictionary<string, object>
+            {
+                ["name"] = name, ["cultivar"] = cultivar, ["genre"] = settings.Genres.Contains(genre) ? genre : settings.Genres.Last(),
+                ["entry"] = name == "" ? "" : Catalog.Match(name + " " + cultivar)?.Name ?? "",
+                ["dup"] = have != null, ["same"] = have != null && Dupes.HasPurchase(have, when.ToString("yyyy-MM-dd"), ""),
+            };
         }
 
         /// <summary>スマホの一覧に出す内容</summary>
@@ -1028,6 +1052,13 @@ namespace GardenZukan
             }
         }
 
+        /// <summary>商品タグの写真をまとめて読み、一覧で確かめて一度に登録する</summary>
+        void ImportTagBatch()
+        {
+            using (var f = new TagBatchForm(settings, plants))
+                if (f.ShowDialog(this) == DialogResult.OK) AddNow(f.Result);
+        }
+
         void ImportTags(IEnumerable<string> files, Plant target, bool sortPhotos = false)
         {
             using (var f = new TagImportForm(settings, plants, files, sortPhotos ? target : null))
@@ -1064,6 +1095,13 @@ namespace GardenZukan
             };
         }
 
+        /// <summary>候補の写真（商品タグなど）をギャラリーに入れる。写真が読めなくても登録は続ける</summary>
+        static void AttachPhoto(Plant p, Candidate c)
+        {
+            if (string.IsNullOrEmpty(c.Photo)) return;
+            try { p.Photos.Add(Store.ImportPhoto(p, c.Photo, c.PhotoTaken)); } catch { }
+        }
+
         /// <summary>候補を登録する。登録済みの植物は「もう一度買った記録」に入れる（同じ買い物ならなにもしない）</summary>
         (List<Plant> added, int again) AddCandidates(IEnumerable<Candidate> list, bool asPurchase)
         {
@@ -1075,9 +1113,12 @@ namespace GardenZukan
                 if (have != null)
                 {
                     if (!Dupes.HasPurchase(have, c.Date, c.Shop)) { Dupes.AddPurchase(have, new Purchase { Date = c.Date, Shop = c.Shop, Price = c.Price, Url = c.Url, Note = c.Note }); again++; }
+                    AttachPhoto(have, c);
                     continue;
                 }
-                added.Add(ToPlant(c));
+                var p = ToPlant(c);
+                AttachPhoto(p, c);
+                added.Add(p);
             }
             plants.AddRange(added);
             Save();
