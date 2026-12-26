@@ -69,6 +69,30 @@ namespace GardenZukan
             return query.Length >= 5 && NearlySame(query, term) ? 3 : -1;
         }
 
+        /// <summary>
+        /// タグの行の中から、知っている品種名を探す。植物名が分かっていれば、その植物の品種だけ。
+        /// 分からないときは、行がまるごと品種名で、1 つの植物にしかないものだけ
+        /// </summary>
+        public static (string name, string cultivar)? InLines(IList<string> lines, string plantName)
+        {
+            var entry = string.IsNullOrEmpty(plantName) ? null : Catalog.Match(plantName);
+            foreach (var l in lines)
+            {
+                var n = Loose(l);
+                if (entry != null)
+                {
+                    var hit = items.Where(x => (x.Name == plantName || x.Key == entry.Key) && (x.Norm == n || x.Norm.Length >= 4 && n.Contains(x.Norm))).OrderByDescending(x => x.Norm.Length).FirstOrDefault();
+                    if (hit != null) return (hit.Name, hit.Cultivar);
+                }
+                else if (n.Length >= 3)
+                {
+                    var same = items.Where(x => x.Norm == n).ToList();
+                    if (same.Count > 0 && same.Select(x => x.Name).Distinct().Count() == 1) return (same[0].Name, same[0].Cultivar);
+                }
+            }
+            return null;
+        }
+
         /// <summary>1 文字だけ違う・多い・足りない</summary>
         static bool NearlySame(string a, string b)
         {

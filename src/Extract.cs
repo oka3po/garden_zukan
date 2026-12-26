@@ -13,7 +13,8 @@ namespace GardenZukan
         public string Name = "", Cultivar = "", Genre = "", Source = "", SourceDetail = "", Shop = "", Url = "", Date = "", Price = "";
         public string Note = "", Location = "";
         public string CatalogKey = "";  // 図鑑の項目（空なら名前から自動）
-        public string Photo;          // 写真ファイル（商品タグの写真など）
+        public string Photo;          // 写真ファイル（商品タグの写真など）。登録するとギャラリーに入れる
+        public DateTime? PhotoTaken; // その写真を撮った日時
         public string Original = "";  // 元の文（商品名など）
         public int Score;
     }
@@ -522,6 +523,60 @@ namespace GardenZukan
             return lines.OrderByDescending(l => Catalog.PlantScore(l) * 10 + (Regex.IsMatch(l, @"[ァ-ヶー]{3,}") ? 5 : 0) - (SkipWords.Any(w => l.Contains(w)) ? 20 : 0) - Math.Max(0, l.Length - 25))
                 .ToList();
         }
+
+        /// <summary>商品タグから読んだ植物名・品種名と、文字の行（よさそうな順）</summary>
+        public class TagText
+        {
+            public string Name = "", Cultivar = "";
+            public List<string> Lines = new List<string>();
+        }
+
+        /// <summary>
+        /// 商品タグ 1 枚の文字から、植物名と品種名を決める。
+        /// タグは「クレマチス」「プリンセス ダイアナ」のように行が分かれていることが多いので、ほかの行からも品種名を探す
+        /// </summary>
+        public static TagText FromTag(string ocrText, IList<string> genres)
+        {
+            var tag = new TagText { Lines = TagLines(ocrText).Where(l => l.Length <= 40 && Regex.IsMatch(l, @"[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}A-Za-z]{2,}")).Take(12).ToList() };
+            if (tag.Lines.Count == 0) return tag;
+            var usable = tag.Lines.Where(l => !SkipWords.Any(w => l.Contains(w))).ToList();
+            // 植物名だけの行があれば、それを植物名にする
+            var plain = usable.FirstOrDefault(IsPlantName);
+            foreach (var l in usable)
+            {
+                var (n, c) = SplitName(l);
+                // 「クリスマスローズニゲル」のように続いているとき（残りがカタカナの品種名らしいときだけ）
+                if (c == "" && Catalog.NamePrefix(n) is int k && k > 0 && Regex.IsMatch(n.Substring(k), @"^[ァ-ヶー・\s]{3,24}$")) { c = CleanCultivar(n.Substring(k), n.Substring(0, k)); n = n.Substring(0, k); }
+                if (c != "" && Catalog.Match(n) != null && n.Length <= 20) { tag.Name = n; tag.Cultivar = c; return tag; }
+            }
+            var known = CultivarSearch.InLines(usable, plain);
+            if (known != null) { tag.Name = plain ?? known.Value.name; tag.Cultivar = known.Value.cultivar; return tag; }
+            if (plain != null)
+            {
+                tag.Name = plain;
+                // 知らない品種: 植物名のすぐ次の行がカタカナだけなら品種名とみなす
+                var order = (ocrText ?? "").Replace("\r", "").Split('\n').Select(l => JoinCjk(l.Normalize(NormalizationForm.FormKC)).Trim()).Where(l => l != "").ToList();
+                var next = order.SkipWhile(l => l != plain).Skip(1).FirstOrDefault() ?? "";
+                if (Regex.IsMatch(next, @"^[ァ-ヶー・\s]{3,24}$") && Catalog.Match(next) == null && usable.Contains(next)) tag.Cultivar = CleanCultivar(next, plain);
+                return tag;
+            }
+            var first = usable.FirstOrDefault(l => Catalog.PlantScore(l) >= 3);
+            if (first != null) (tag.Name, tag.Cultivar) = SplitName(first);
+            return tag;
+        }
+
+        /// <summary>タグの行を選んだとき、植物名と品種名をどうするか（now: 今入っている植物名）</summary>
+        public static (string name, string cultivar) PickLine(string line, string now, IList<string> genres)
+        {
+            var t = FromTag(line, genres);
+            if (t.Cultivar != "" || t.Name != "" && IsPlantName(t.Name)) return (t.Name, t.Cultivar);
+            var (name, cultivar) = SplitName(line);
+            // 植物名が分かっていれば、選んだ行は品種名
+            return cultivar == "" && !string.IsNullOrEmpty(now) && IsPlantName(now) ? (now, name) : (name, cultivar);
+        }
+
+        /// <summary>「クレマチス」「アジサイ」のような植物名そのものか（品種名は含まない）</summary>
+        public static bool IsPlantName(string s) => IsPlantNameWord(s);
 
         /// <summary>OCR の結果にある日本語の文字の間の空白を詰める</summary>
         public static string JoinCjk(string s)
