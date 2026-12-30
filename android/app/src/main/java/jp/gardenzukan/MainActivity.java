@@ -218,6 +218,21 @@ public class MainActivity extends Activity {
         } finally { c.disconnect(); }
     }
 
+    static final String LATEST = "https://api.github.com/repos/oka3po/garden_zukan/releases/latest";
+
+    /** 最新のリリースの情報（決まったアドレスだけ。こちらのデータは送らない） */
+    static String latest() throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(LATEST).openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("Accept", "application/vnd.github+json");
+            c.setRequestProperty("User-Agent", "GardenZukan");
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            return new String(read(c.getInputStream(), 1 << 20), StandardCharsets.UTF_8);
+        } finally { c.disconnect(); }
+    }
+
     static boolean home(InetAddress a) {
         byte[] b = a.getAddress();
         return a.isSiteLocalAddress() || a.isLoopbackAddress() || b.length == 4 && (b[0] & 255) == 100 && (b[1] & 0xC0) == 64;
@@ -264,6 +279,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void http(String id, String method, String url, String body) {
             later(id, () -> new String(MainActivity.http(method, url, "POST".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : null), StandardCharsets.UTF_8));
         }
+        @JavascriptInterface public void latest(String id) { later(id, MainActivity::latest); }
         @JavascriptInterface public void upload(String id, String url, String rel) {
             later(id, () -> {
                 String r = new String(MainActivity.http("POST", url, Files.readAllBytes(local("photos/" + rel).toPath())), StandardCharsets.UTF_8);

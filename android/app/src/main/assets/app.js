@@ -361,10 +361,41 @@ function syncView() {
       h('p.sub', 'パソコンでガーデニング図鑑が起動していて、同じ Wi-Fi にいるときに同期できます。アプリを開いたときにも自動で試します。'),
       h('details', h('summary', { style: 'padding:10px 0;color:var(--accent)' }, 'つなぎ直す（つながらなくなったとき）'), how));
   }
-  out.push(h('h2', 'このアプリ'), h('p.sub', '版 ' + Native.version() + '　植物 ' + db.plants.length + ' 種類　写真 ' + files.size + ' 枚'), h('button', { onclick: () => Native.browse('https://github.com/oka3po/garden_zukan/releases') }, '新しい版を確かめる'));
+  out.push(h('h2', 'このアプリ'), h('p.sub', '版 ' + Native.version() + '　植物 ' + db.plants.length + ' 種類　写真 ' + files.size + ' 枚'), ...update() ? [h('div.item', h('b', '新しい版 ' + update().version + ' があります'), h('ul', { style: 'margin:6px 0;padding-left:1.3em' }, update().notes.map(t => h('li', t))), h('p.sub', '今のアプリの上から入ります。データは残ります。'), h('button.main', { onclick: getUpdate }, 'ダウンロードして入れる'))] : [],
+    h('button', { onclick: () => checkUpdate(true) }, '新しい版を確かめる'));
   if (busy) setTimeout(() => busy && step(busy, ...progress || []));
   return out;
 }
+
+// ------------------------------------------------------------ 新しい版のお知らせ
+const APK = 'https://github.com/oka3po/garden_zukan/releases/download/';
+const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+/** 出ている新しい版（なければ null） */
+const update = () => db.update && newer(db.update.version, Native.version()) ? db.update : null;
+/** GitHub の最新のリリースから、版・APK の場所・変更点を取り出す（APK がまだ付いていなければ null） */
+function readRelease(json) {
+  const r = JSON.parse(json), m = /^v?(\d+\.\d+\.\d+)$/.exec(r.tag_name || ''), a = (r.assets || []).find(x => x.name === 'GardenZukan.apk');
+  if (!m || !a || !String(a.browser_download_url).startsWith(APK)) return null;
+  const notes = String(r.body || '').split('\n').filter(l => /^[-*] /.test(l)).map(l => l.slice(2).replace(/;\s*version [\d.]+/, '').replace(/\s*\(#\d+\)\s*$/, '').trim()).filter(Boolean).slice(0, 8);
+  return { version: m[1], url: a.browser_download_url, notes };
+}
+let checked = 0;
+/** 開いたとき・戻ってきたときに確かめる（1 時間に 1 回まで。つながらないときは何も言わない）。asked: ボタンで確かめたとき */
+async function checkUpdate(asked) {
+  if (!asked && Date.now() - checked < 36e5) return;
+  try {
+    const r = readRelease(await ask('latest')); checked = Date.now();
+    if (r && JSON.stringify(r) !== JSON.stringify(db.update)) { db.update = r; save(); }
+    if (asked) { if (tab === 'sync') draw(); show(update() ? '新しい版 ' + update().version + ' があります' : '今の版が最新です'); }
+  } catch (e) { if (asked) show('確かめられませんでした。インターネットにつながっているか見てください', true); }
+  drawNews();
+}
+function getUpdate() { Native.browse(update().url); show('ダウンロードが終わったら、GardenZukan.apk を開いて入れてください'); }
+function drawNews() {
+  const u = update(), n = $('news'); n.hidden = !u || db.skip === u.version; if (n.hidden) return;
+  n.replaceChildren(h('span', '新しい版 ' + u.version + ' が出ました'), h('button.main', { onclick: getUpdate }, '入れる'), h('button.x', { 'aria-label': 'このお知らせを閉じる', onclick: () => { db.skip = u.version; save(); drawNews(); } }, '✕'));
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && window._ready) checkUpdate(); });
 
 // ------------------------------------------------------------ はじまり
 (async () => {
@@ -375,7 +406,7 @@ function syncView() {
   const f = JSON.parse(Native.files()); files = new Set(f.photos); covers = new Set(f.covers);
   draw();
   if (broken) show('データを読めませんでした。上書きしないように、保存を止めています。', true);
-  window._ready = true; const p = Native.pairing(); if (p) pair(p, true); else if (db.pc && !db.stop) quiet();
+  window._ready = true; drawNews(); checkUpdate(); const p = Native.pairing(); if (p) pair(p, true); else if (db.pc && !db.stop) quiet();
 })();
 /** 開いたときの自動の同期（家にいなければ、何も言わずにやめる） */
 async function quiet() { try { await ask('http', 'GET', pcUrl('/icon.svg'), ''); } catch { return; } syncNow(); }
