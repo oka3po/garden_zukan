@@ -45,6 +45,7 @@ jobs:
         run: |
           node android/test/sync.test.js
           cd android
+          ./gradlew --no-daemon testDebugUnitTest
           if [ -n "$ANDROID_KEY" ]; then
             export GZ_KEYSTORE="$RUNNER_TEMP/app.jks" GZ_KEYSTORE_PASSWORD="${ANDROID_KEY%%:*}"
             echo "::add-mask::$GZ_KEYSTORE_PASSWORD"

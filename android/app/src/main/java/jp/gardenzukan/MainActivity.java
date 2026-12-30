@@ -135,7 +135,7 @@ public class MainActivity extends Activity {
     /** 途中で止まっても壊れないように、別の名前で書いてから置き換える */
     static void write(File f, byte[] data) throws IOException {
         f.getParentFile().mkdirs();
-        File tmp = File.createTempFile("w", ".tmp", f.getParentFile());
+        File tmp = File.createTempFile("write", ".tmp", f.getParentFile());
         try {
             try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(data); o.getFD().sync(); }
             Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -220,7 +220,7 @@ public class MainActivity extends Activity {
 
     static boolean home(InetAddress a) {
         byte[] b = a.getAddress();
-        return a.isSiteLocalAddress() || b.length == 4 && (b[0] & 255) == 100 && (b[1] & 0xC0) == 64;
+        return a.isSiteLocalAddress() || a.isLoopbackAddress() || b.length == 4 && (b[0] & 255) == 100 && (b[1] & 0xC0) == 64;
     }
 
     interface Job { String run() throws Exception; }
@@ -238,7 +238,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String load() throws IOException { return db().exists() ? new String(Files.readAllBytes(db().toPath()), StandardCharsets.UTF_8) : ""; }
         @JavascriptInterface public boolean save(String json) {
-            try { write(db(), json.getBytes(StandardCharsets.UTF_8)); return true; } catch (IOException e) { return false; }
+            try { write(db(), json.getBytes(StandardCharsets.UTF_8)); return true; } catch (Exception e) { android.util.Log.e("GardenZukan", "保存できません", e); return false; }
         }
         @JavascriptInterface public String files() throws Exception {
             JSONArray photos = new JSONArray(), covers = new JSONArray();
@@ -248,7 +248,7 @@ public class MainActivity extends Activity {
             return new JSONObject().put("photos", photos).put("covers", covers).toString();
         }
         @JavascriptInterface public boolean savePhoto(String rel, String base64) {
-            try { write(local("photos/" + rel), Base64.decode(base64, Base64.DEFAULT)); return true; } catch (IOException e) { return false; }
+            try { write(local("photos/" + rel), Base64.decode(base64, Base64.DEFAULT)); return true; } catch (Exception e) { android.util.Log.e("GardenZukan", "保存できません", e); return false; }
         }
         @JavascriptInterface public void deletePhotos(String list) throws Exception {
             JSONArray a = new JSONArray(list);
