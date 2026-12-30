@@ -1,14 +1,24 @@
 package jp.gardenzukan;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -19,6 +29,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import com.google.mlkit.vision.common.InputImage;
@@ -43,6 +54,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -66,6 +78,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         clean(new File(getCacheDir(), "shots"));
+        apk(BuildConfig.VERSION_NAME).delete();     // 入れ終わった APK
+        ContextCompat.registerReceiver(this, installed, new IntentFilter(INSTALLED), ContextCompat.RECEIVER_NOT_EXPORTED);
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.back));
         web.getSettings().setJavaScriptEnabled(true);
@@ -104,6 +118,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterReceiver(installed);
         web.destroy();
         pool.shutdown();
         if (reader != null) reader.close();
@@ -238,6 +253,94 @@ public class MainActivity extends Activity {
         return a.isSiteLocalAddress() || a.isLoopbackAddress() || b.length == 4 && (b[0] & 255) == 100 && (b[1] & 0xC0) == 64;
     }
 
+    // ------------------------------------------------------------ アプリの更新
+    static final String INSTALLED = "jp.gardenzukan.INSTALLED", APK = "https://github.com/oka3po/garden_zukan/releases/download/";
+    final Handler ui = new Handler(Looper.getMainLooper());
+    boolean front, quietFailed;
+    String installId;
+
+    File apk(String version) { return new File(getCacheDir(), "update/" + version + ".apk"); }
+
+    static String sha256(File f) throws Exception {
+        MessageDigest d = MessageDigest.getInstance("SHA-256");
+        byte[] b = new byte[65536];
+        try (InputStream in = new FileInputStream(f)) { for (int n; (n = in.read(b)) > 0; ) d.update(b, 0, n); }
+        StringBuilder s = new StringBuilder();
+        for (byte x : d.digest()) s.append(String.format("%02x", x));
+        return s.toString();
+    }
+
+    /** 新しい版の APK を取っておく。中身が GitHub の記録（SHA-256）と違えば使わない */
+    synchronized void fetch(String url, String sha, String version) throws Exception {
+        if (!url.startsWith(APK) || !version.matches("[0-9.]{1,20}") || !sha.matches("[0-9a-f]{64}")) throw new IOException("更新の情報が正しくありません");
+        File f = apk(version);
+        if (f.exists() && sha.equals(sha256(f))) return;
+        f.getParentFile().mkdirs();
+        clean(f.getParentFile());
+        File tmp = new File(f.getPath() + ".tmp");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(30000);
+            if (c.getResponseCode() != 200) throw new IOException("ダウンロードできませんでした（" + c.getResponseCode() + "）");
+            long all = 0;
+            byte[] b = new byte[65536];
+            try (InputStream in = c.getInputStream(); FileOutputStream o = new FileOutputStream(tmp)) {
+                for (int n; (n = in.read(b)) > 0; ) { o.write(b, 0, n); if ((all += n) > 200L << 20) throw new IOException("ファイルが大きすぎます"); }
+            }
+            if (!sha.equals(sha256(tmp))) throw new IOException("ダウンロードしたファイルが壊れています。もう一度試してください");
+            if (!tmp.renameTo(f)) throw new IOException("保存できませんでした");
+        } finally { c.disconnect(); tmp.delete(); }
+    }
+
+    /** 取っておいた APK で、このアプリを新しくする。署名の鍵や名前が違うもの・古い版は Android が断る */
+    synchronized void install(String version) throws IOException {
+        File f = apk(version);
+        PackageInstaller p = getPackageManager().getPackageInstaller();
+        for (PackageInstaller.SessionInfo s : p.getMySessions()) try { p.abandonSession(s.getSessionId()); } catch (Exception ignored) { }
+        PackageInstaller.SessionParams q = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        q.setAppPackageName(getPackageName());
+        q.setSize(f.length());
+        if (Build.VERSION.SDK_INT >= 31) q.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        try (PackageInstaller.Session s = p.openSession(p.createSession(q))) {
+            try (OutputStream o = s.openWrite("app", 0, f.length())) { Files.copy(f.toPath(), o); s.fsync(o); }
+            // 結果を書き込んでもらうので、変えられる形で渡す（送り先はこのアプリだけ）
+            s.commit(PendingIntent.getBroadcast(this, 0, new Intent(INSTALLED).setPackage(getPackageName()),
+                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0)).getIntentSender());
+        }
+    }
+
+    final BroadcastReceiver installed = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            String id = installId;
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                // 閉じている間に確認が必要になったら、次に開いたときに「更新する」を押してもらう
+                if (front && id != null && ask != null) startActivity(ask); else quietFailed = true;
+                return;
+            }
+            installId = null;
+            if (status == PackageInstaller.STATUS_SUCCESS) return;
+            quietFailed = true;
+            if (id != null) done(id, false, status == PackageInstaller.STATUS_FAILURE_ABORTED ? "更新をやめました" : status == PackageInstaller.STATUS_FAILURE_STORAGE ? "スマホの空き容量が足りません"
+                    : "更新できませんでした（" + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) + "）");
+        }
+    };
+
+    @Override protected void onStart() { super.onStart(); front = true; ui.removeCallbacks(quiet); }
+    @Override protected void onStop() { super.onStop(); front = false; ui.postDelayed(quiet, 1500); }
+
+    /** 閉じている間に更新する。写真を撮っているとき・話しているとき・登録や編集の途中では行わない */
+    final Runnable quiet = () -> {
+        if (front || isDestroyed() || quietFailed || Build.VERSION.SDK_INT < 31 || chooser != null || speechId != null || installId != null || !getPackageManager().canRequestPackageInstalls()) return;
+        web.evaluateJavascript("window._idle?_idle():''", v -> {
+            String version = v == null ? "" : v.replace("\"", "");
+            if (front || !version.matches("[0-9.]+") || !apk(version).exists()) return;
+            pool.execute(() -> { try { if (!front) install(version); } catch (Exception e) { quietFailed = true; } });
+        });
+    };
+
     interface Job { String run() throws Exception; }
 
     void later(String id, Job job) {
@@ -280,6 +383,20 @@ public class MainActivity extends Activity {
             later(id, () -> new String(MainActivity.http(method, url, "POST".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : null), StandardCharsets.UTF_8));
         }
         @JavascriptInterface public void latest(String id) { later(id, MainActivity::latest); }
+        /** このアプリからアプリを入れることが、許可されているか */
+        @JavascriptInterface public boolean canInstall() { return getPackageManager().canRequestPackageInstalls(); }
+        @JavascriptInterface public void allowInstall() {
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }
+            catch (ActivityNotFoundException e) { js("show('設定の画面を開けませんでした',true)"); }
+        }
+        /** 閉じている間に、操作なしで更新できるか（Android 12 以降） */
+        @JavascriptInterface public boolean quietInstall() { return Build.VERSION.SDK_INT >= 31 && !quietFailed; }
+        /** 通信量に限りのある回線（モバイル通信など）か */
+        @JavascriptInterface public boolean metered() { return getSystemService(ConnectivityManager.class).isActiveNetworkMetered(); }
+        @JavascriptInterface public void fetchUpdate(String id, String url, String sha, String version) { later(id, () -> { fetch(url, sha, version); return ""; }); }
+        @JavascriptInterface public void install(String id, String version) {
+            pool.execute(() -> { installId = id; try { MainActivity.this.install(version); } catch (Exception e) { installId = null; done(id, false, "更新できませんでした（" + e.getMessage() + "）"); } });
+        }
         @JavascriptInterface public void upload(String id, String url, String rel) {
             later(id, () -> {
                 String r = new String(MainActivity.http("POST", url, Files.readAllBytes(local("photos/" + rel).toPath())), StandardCharsets.UTF_8);

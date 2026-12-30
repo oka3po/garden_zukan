@@ -36,6 +36,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Android アプリをビルド
         # 署名の鍵（Secrets の ANDROID_KEY。「パスワード:鍵ファイルの base64」）があるときだけ、配布用の APK を作る。
@@ -44,6 +45,7 @@ jobs:
           ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
         run: |
           node android/test/sync.test.js
+          node --check android/app/src/main/assets/app.js
           cd android
           ./gradlew --no-daemon testDebugUnitTest
           if [ -n "$ANDROID_KEY" ]; then

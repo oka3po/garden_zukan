@@ -78,6 +78,21 @@ public class NativeTest {
         assertThrows(java.io.IOException.class, () -> MainActivity.http("GET", "http://8.8.8.8/x", null));
     }
 
+    @Test public void update() throws Exception {
+        String sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", url = MainActivity.APK + "v9.9.9/GardenZukan.apk";
+        assertThrows(java.io.IOException.class, () -> a.fetch("https://example.com/a.apk", sha, "9.9.9"));
+        assertThrows(java.io.IOException.class, () -> a.fetch(url, "", "9.9.9"));
+        assertThrows(java.io.IOException.class, () -> a.fetch(url, sha, "../x"));
+        // もう取ってあって中身が合っていれば、ダウンロードしない
+        File f = a.apk("9.9.9");
+        MainActivity.write(f, "abc".getBytes(StandardCharsets.UTF_8));
+        assertEquals(sha, MainActivity.sha256(f));
+        a.fetch(url, sha, "9.9.9");
+        a.install("9.9.9");
+        android.content.pm.PackageInstaller.SessionInfo s = a.getPackageManager().getPackageInstaller().getMySessions().get(0);
+        assertEquals("jp.gardenzukan", s.getAppPackageName());
+    }
+
     /** /echo には「方法:本文」を返し、ほかは 404 */
     static void reply(Socket c) throws Exception {
         StringBuilder h = new StringBuilder();

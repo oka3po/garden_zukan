@@ -361,8 +361,7 @@ function syncView() {
       h('p.sub', 'パソコンでガーデニング図鑑が起動していて、同じ Wi-Fi にいるときに同期できます。アプリを開いたときにも自動で試します。'),
       h('details', h('summary', { style: 'padding:10px 0;color:var(--accent)' }, 'つなぎ直す（つながらなくなったとき）'), how));
   }
-  out.push(h('h2', 'このアプリ'), h('p.sub', '版 ' + Native.version() + '　植物 ' + db.plants.length + ' 種類　写真 ' + files.size + ' 枚'), ...update() ? [h('div.item', h('b', '新しい版 ' + update().version + ' があります'), h('ul', { style: 'margin:6px 0;padding-left:1.3em' }, update().notes.map(t => h('li', t))), h('p.sub', '今のアプリの上から入ります。データは残ります。'), h('button.main', { onclick: getUpdate }, 'ダウンロードして入れる'))] : [],
-    h('button', { onclick: () => checkUpdate(true) }, '新しい版を確かめる'));
+  out.push(h('h2', 'このアプリ'), h('p.sub', '版 ' + Native.version() + '　植物 ' + db.plants.length + ' 種類　写真 ' + files.size + ' 枚'), ...updateView());
   if (busy) setTimeout(() => busy && step(busy, ...progress || []));
   return out;
 }
@@ -377,7 +376,7 @@ function readRelease(json) {
   const r = JSON.parse(json), m = /^v?(\d+\.\d+\.\d+)$/.exec(r.tag_name || ''), a = (r.assets || []).find(x => x.name === 'GardenZukan.apk');
   if (!m || !a || !String(a.browser_download_url).startsWith(APK)) return null;
   const notes = String(r.body || '').split('\n').filter(l => /^[-*] /.test(l)).map(l => l.slice(2).replace(/;\s*version [\d.]+/, '').replace(/\s*\(#\d+\)\s*$/, '').trim()).filter(Boolean).slice(0, 8);
-  return { version: m[1], url: a.browser_download_url, notes };
+  return { version: m[1], url: a.browser_download_url, sha: (/^sha256:([0-9a-f]{64})$/.exec(a.digest) || [])[1] || '', notes };
 }
 let checked = 0;
 /** 開いたとき・戻ってきたときに確かめる（1 時間に 1 回まで。つながらないときは何も言わない）。asked: ボタンで確かめたとき */
@@ -388,14 +387,57 @@ async function checkUpdate(asked) {
     if (r && JSON.stringify(r) !== JSON.stringify(db.update)) { db.update = r; save(); }
     if (asked) { if (tab === 'sync') draw(); show(update() ? '新しい版 ' + update().version + ' があります' : '今の版が最新です'); }
   } catch (e) { if (asked) show('確かめられませんでした。インターネットにつながっているか見てください', true); }
-  drawNews();
+  drawNews(); autoPrepare();
 }
-function getUpdate() { Native.browse(update().url); show('ダウンロードが終わったら、GardenZukan.apk を開いて入れてください'); }
+const auto = () => db.auto !== false;
+let readyVer = '', getting = null, wanted = false;     // 取っておいた版、ダウンロード中か、許可のあとに続けるか
+/** 新しい版をダウンロードして、入れる準備をする */
+function prepare() {
+  const u = update();
+  return getting || (getting = (async () => {
+    try { drawNews(); await ask('fetchUpdate', u.url, u.sha, u.version); readyVer = u.version; } finally { getting = null; redrawUpdate(); }
+  })());
+}
+/** 自動で更新するとき: Wi-Fi なら先にダウンロードしておく。入れるのは、アプリを閉じたとき（Java 側） */
+function autoPrepare() {
+  const u = update();
+  if (u && u.sha && readyVer !== u.version && auto() && Native.canInstall() && !Native.metered()) prepare().catch(() => { });
+}
+/** アプリを閉じたときに Java 側から呼ばれる。入れてよければ版を返す */
+window._idle = () => readyVer && update() && readyVer === update().version && auto() && !busy && !reading && !items.length && !calls.size && !document.querySelector('#over textarea') ? readyVer : '';
+async function getUpdate() {
+  const u = update(); if (!u) return;
+  if (!u.sha) { Native.browse(u.url); return show('ダウンロードが終わったら、GardenZukan.apk を開いて入れてください'); }
+  if (!Native.canInstall()) {
+    if (confirm('はじめに 1 回だけ、許可が必要です。\n次の画面で「ガーデニング図鑑」の「この提供元のアプリを許可」をオンにして、戻ってきてください。')) { wanted = true; Native.allowInstall(); }
+    return;
+  }
+  if (items.length && !confirm('登録していない植物が ' + items.length + ' 件あります。更新すると消えます。続けますか？')) return;
+  try {
+    if (readyVer !== u.version) await prepare();
+    show('更新しています。アプリが閉じたら、開き直してください'); await ask('install', u.version);
+  } catch (e) { show(e.message, true); }
+}
+function redrawUpdate() { drawNews(); if (tab === 'sync' && !busy && !/INPUT/.test((document.activeElement || {}).tagName)) draw(); }
 function drawNews() {
-  const u = update(), n = $('news'); n.hidden = !u || db.skip === u.version; if (n.hidden) return;
-  n.replaceChildren(h('span', '新しい版 ' + u.version + ' が出ました'), h('button.main', { onclick: getUpdate }, '入れる'), h('button.x', { 'aria-label': 'このお知らせを閉じる', onclick: () => { db.skip = u.version; save(); drawNews(); } }, '✕'));
+  const u = update(), n = $('news'), ok = u && readyVer === u.version; n.hidden = !u || db.skip === u.version; if (n.hidden) return;
+  n.replaceChildren(h('span', getting ? '新しい版 ' + u.version + ' をダウンロードしています…' : '新しい版 ' + u.version + (ok ? auto() && Native.quietInstall() ? '（アプリを閉じると入ります）' : ' の準備ができました' : ' が出ました')),
+    getting ? '' : h('button.main', { onclick: getUpdate }, '更新する'), h('button.x', { 'aria-label': 'このお知らせを閉じる', onclick: () => { db.skip = u.version; save(); drawNews(); } }, '✕'));
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && window._ready) checkUpdate(); });
+/** 「同期」の画面の、更新のところ */
+function updateView() {
+  const u = update();
+  return [...u ? [h('div.item', h('b', '新しい版 ' + u.version + ' があります'), h('ul', { style: 'margin:6px 0;padding-left:1.3em' }, u.notes.map(t => h('li', t))), h('p.sub', 'データは残ります。'), h('button.main', { disabled: !!getting, onclick: getUpdate }, getting ? 'ダウンロードしています…' : '更新する'))] : [],
+    h('label.row', h('input', { type: 'checkbox', checked: auto(), onchange: e => { db.auto = e.target.checked; save(); autoPrepare(); draw(); } }), h('b', '自動で更新する')),
+    h('p.sub', !auto() ? '新しい版が出たら、お知らせだけします。' : Native.quietInstall() ? 'Wi-Fi のときにダウンロードしておき、アプリを閉じている間に入れます。' : 'Wi-Fi のときにダウンロードしておきます。このスマホでは、入れるときに確認の画面が出ます。'),
+    auto() && !Native.canInstall() ? h('div.item', h('p.warn', '自動で更新するには、1 回だけ許可が必要です。'), h('p.sub', '次の画面で「この提供元のアプリを許可」をオンにして、戻ってきてください。'), h('button', { onclick: () => Native.allowInstall() }, '許可の画面を開く')) : '',
+    h('button', { style: 'margin-top:8px', onclick: () => checkUpdate(true) }, '新しい版を確かめる')].filter(Boolean);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !window._ready) return;
+  checkUpdate(); redrawUpdate();
+  if (wanted && Native.canInstall()) { wanted = false; getUpdate(); } else { wanted = false; autoPrepare(); }
+});
 
 // ------------------------------------------------------------ はじまり
 (async () => {
@@ -406,6 +448,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && wi
   const f = JSON.parse(Native.files()); files = new Set(f.photos); covers = new Set(f.covers);
   draw();
   if (broken) show('データを読めませんでした。上書きしないように、保存を止めています。', true);
+  if (db.ver !== Native.version()) { if (db.ver) show(Native.version() + ' に更新しました'); db.ver = Native.version(); save(); }
   window._ready = true; drawNews(); checkUpdate(); const p = Native.pairing(); if (p) pair(p, true); else if (db.pc && !db.stop) quiet();
 })();
 /** 開いたときの自動の同期（家にいなければ、何も言わずにやめる） */
