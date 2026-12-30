@@ -248,12 +248,13 @@ public class MainActivity extends Activity {
         } finally { c.disconnect(); }
     }
 
-    static final String AI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent";
+    static final String AI = "https://generativelanguage.googleapis.com/v1beta/models/";
 
     /** AI（Gemini）に質問を送る。「HTTP の番号」と改行のあとに返事の中身を返す */
-    static String ai(String key, byte[] body) throws IOException {
+    static String ai(String key, String model, byte[] body) throws IOException {
+        if (!model.matches("[a-z0-9.-]{1,60}")) throw new IOException("モデルの名前が正しくありません");
         if (!key.matches("[!-~]{1,300}")) throw new IOException("キーが正しくありません");
-        HttpURLConnection c = (HttpURLConnection) new URL(AI).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(AI + model + ":generateContent").openConnection();
         try {
             c.setRequestMethod("POST");
             c.setConnectTimeout(15000);
@@ -404,8 +405,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void http(String id, String method, String url, String body) {
             later(id, () -> new String(MainActivity.http(method, url, "POST".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : null), StandardCharsets.UTF_8));
         }
-        @JavascriptInterface public void ai(String id, String key, String body) {
-            later(id, () -> { try { return MainActivity.ai(key, body.getBytes(StandardCharsets.UTF_8)); } catch (java.net.UnknownHostException | java.net.SocketException | java.net.SocketTimeoutException | javax.net.ssl.SSLException e) { throw new IOException("Gemini につながりませんでした。インターネットの接続を確かめてください"); } });
+        @JavascriptInterface public void ai(String id, String key, String model, String body) {
+            later(id, () -> { try { return MainActivity.ai(key, model, body.getBytes(StandardCharsets.UTF_8)); } catch (java.net.UnknownHostException | java.net.SocketException | java.net.SocketTimeoutException | javax.net.ssl.SSLException e) { throw new IOException("Gemini につながりませんでした。インターネットの接続を確かめてください"); } });
         }
         @JavascriptInterface public void latest(String id) { later(id, MainActivity::latest); }
         /** このアプリからアプリを入れることが、許可されているか */

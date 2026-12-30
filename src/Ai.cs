@@ -14,8 +14,10 @@ namespace GardenZukan
     /// <summary>植物について AI（Google の Gemini）に質問する。キーは利用者のもので、この PC にだけ暗号化して保存する</summary>
     public static class Ai
     {
-        /// <summary>いつも新しい Flash を指す名前（版が変わってもアプリを直さなくてよい）</summary>
-        const string Url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent";
+        const string Url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent";
+        /// <summary>聞く順番。混んでいるときは、少し待って次に聞く（スマホ版の AI_MODELS と同じにする）。-latest はいつも新しい版を指す名前</summary>
+        public static readonly string[] Models = { "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.6-flash", "gemini-flash-latest" };
+        static readonly int[] Waits = { 0, 1000, 2000, 5000 };
         public const string KeyPage = "https://aistudio.google.com/apikey";
 
         public class Turn { public bool Mine; public string Text = ""; }
@@ -108,7 +110,7 @@ namespace GardenZukan
                     status == 401 || status == 403 || status == 400 && body.Contains("API_KEY_INVALID") ? "キーが正しくないか、使えない設定になっています。作ったばかりなら 1 分ほど待ち、だめなら「キーの設定」で入れ直してください。"
                     : status == 429 ? "Gemini の使える回数を超えました。少し待つか、明日もう一度試してください。"
                     : status == 404 ? "Gemini のモデルが見つかりません。アプリを新しい版にしてください。"
-                    : status >= 500 ? "Gemini が混み合っています。少し待ってから、もう一度送ってください。"
+                    : status >= 500 ? "Google の Gemini が混み合っています。別のモデルにも聞きましたが、だめでした。数分待ってから、もう一度送ってください（" + status + "）。"
                     : "Gemini に受け付けてもらえませんでした（" + status + "）。");
             var d = Json.Parse(body) as Dictionary<string, object>;
             var c = d != null && d.TryGetValue("candidates", out var cs) && cs is List<object> cl && cl.Count > 0 ? cl[0] as Dictionary<string, object> : null;
@@ -128,23 +130,41 @@ namespace GardenZukan
             return Regex.Replace(s, @"^( *)[*\-] +", "$1・", RegexOptions.Multiline).Trim();
         }
 
-        public static async Task<string> Ask(string key, string facts, List<Turn> turns, byte[] photo)
+        public static Task<string> Ask(string key, string facts, List<Turn> turns, byte[] photo)
+        {
+            var json = Json.Serialize(Request(facts, turns, photo));
+            return AskAny(m => Send(key, m, json), Task.Delay);
+        }
+
+        /// <summary>混んでいる・回数を超えた・モデルがないときは次のモデルに聞く。全部だめなら、最初に断られた理由を伝える</summary>
+        public static async Task<string> AskAny(Func<string, Task<KeyValuePair<int, string>>> send, Func<int, Task> wait)
+        {
+            var first = new KeyValuePair<int, string>();
+            for (var i = 0; i < Models.Length; i++)
+            {
+                if (i > 0) await wait(Waits[i]);
+                var r = await send(Models[i]);
+                if (r.Key < 500 && r.Key != 429 && r.Key != 404) return Read(r.Key, r.Value);
+                if (i == 0) first = r;
+            }
+            return Read(first.Key, first.Value);
+        }
+
+        static async Task<KeyValuePair<int, string>> Send(string key, string model, string json)
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            using (var q = new HttpRequestMessage(HttpMethod.Post, Url))
+            using (var q = new HttpRequestMessage(HttpMethod.Post, string.Format(Url, model)))
             {
                 q.Headers.TryAddWithoutValidation("x-goog-api-key", key);
-                q.Content = new StringContent(Json.Serialize(Request(facts, turns, photo)), Encoding.UTF8, "application/json");
-                int status; string body;
+                q.Content = new StringContent(json, Encoding.UTF8, "application/json");
                 try
                 {
-                    using (var r = await http.SendAsync(q)) { status = (int)r.StatusCode; body = await r.Content.ReadAsStringAsync(); }
+                    using (var r = await http.SendAsync(q)) return new KeyValuePair<int, string>((int)r.StatusCode, await r.Content.ReadAsStringAsync());
                 }
                 catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException || ex is IOException)
                 {
                     throw new InvalidOperationException("Gemini につながりませんでした。インターネットの接続を確かめてください。");
                 }
-                return Read(status, body);
             }
         }
     }

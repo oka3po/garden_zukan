@@ -81,7 +81,8 @@ public class NativeTest {
     @Test public void aiKey() {
         assertTrue(MainActivity.AI.startsWith("https://generativelanguage.googleapis.com/"));
         // 改行などの入ったキーは、送る前に断る
-        for (String k : new String[]{"", "a b", "a\r\nX: y", "キー"}) assertThrows(java.io.IOException.class, () -> MainActivity.ai(k, new byte[0]));
+        for (String k : new String[]{"", "a b", "a\r\nX: y", "キー"}) assertThrows(java.io.IOException.class, () -> MainActivity.ai(k, "gemini-flash-latest", new byte[0]));
+        assertThrows(java.io.IOException.class, () -> MainActivity.ai("k", "../x", new byte[0]));
     }
 
     @Test public void update() throws Exception {

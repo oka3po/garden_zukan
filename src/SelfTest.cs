@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace GardenZukan
 {
@@ -348,6 +349,14 @@ namespace GardenZukan
                 Eq("AI: 答えを読む", "結論\n・水を\n・控える", Ai.Read(200, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"考え中\",\"thought\":true},{\"text\":\"## **結論**\\n* 水を\\n- 控える\\n\"}]},\"finishReason\":\"STOP\"}]}"));
                 string Err(int st, string b) { try { return Ai.Read(st, b); } catch (InvalidOperationException ex) { return ex.Message.Substring(0, 6); } }
                 Eq("AI: 断られた理由", "キーが正しく|Gemini|答えが返って", Err(400, "API_KEY_INVALID") + "|" + Err(429, "") + "|" + Err(200, "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}"));
+                string Any(params int[] st)
+                {
+                    var n = 0;
+                    try { return Ai.AskAny(m => Task.FromResult(new KeyValuePair<int, string>(st[n++], "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"はい\"}]}}]}")), ms => Task.FromResult(0)).GetAwaiter().GetResult() + n; }
+                    catch (InvalidOperationException ex) { return ex.Message.Substring(0, 10) + n; }
+                }
+                Eq("AI: 混んでいたら次のモデルに聞く", "はい1 はい2 はい4", Any(200) + " " + Any(503, 200) + " " + Any(429, 404, 500, 200));
+                Eq("AI: 全部だめなら最初の理由、キーの間違いは聞き直さない", "Google の G4 キーが正しくないか、1", Any(503, 429, 404, 503) + " " + Any(403));
                 var enc = Ai.Protect("AIzaTest");
                 Eq("AI: キーは暗号化して保存", "True AIzaTest ", !enc.Contains("AIza") + " " + Ai.Unprotect(enc) + " " + Ai.Unprotect("こわれた"));
             }

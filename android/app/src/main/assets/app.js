@@ -210,11 +210,24 @@ function aiRequest(facts, turns, photo) {
 function aiRead(status, body) {
   if (status !== 200) throw new Error(status === 401 || status === 403 || status === 400 && body.includes('API_KEY_INVALID') ? 'キーが正しくないか、使えない設定になっています。作ったばかりなら 1 分ほど待ち、だめなら「キーの設定」で入れ直してください。'
     : status === 429 ? 'Gemini の使える回数を超えました。少し待つか、明日もう一度試してください。' : status === 404 ? 'Gemini のモデルが見つかりません。アプリを新しい版にしてください。'
-    : status >= 500 ? 'Gemini が混み合っています。少し待ってから、もう一度送ってください。' : 'Gemini に受け付けてもらえませんでした（' + status + '）。');
+    : status >= 500 ? 'Google の Gemini が混み合っています。別のモデルにも聞きましたが、だめでした。数分待ってから、もう一度送ってください（' + status + '）。' : 'Gemini に受け付けてもらえませんでした（' + status + '）。');
   const c = (JSON.parse(body).candidates || [])[0] || {}, parts = (c.content || {}).parts || [];
   const text = parts.filter(x => !x.thought).map(x => x.text || '').join('').replace(/\*\*/g, '').replace(/^#{1,6} +/gm, '').replace(/^( *)[*-] +/gm, '$1・').trim();
   if (!text) throw new Error('答えが返ってきませんでした。聞き方を変えて、もう一度試してください。');
   return c.finishReason === 'MAX_TOKENS' ? text + '\n（長いので、途中で切れています）' : text;
+}
+/** 聞く順番と、その前に待つ時間。パソコン版の Ai.Models と同じにする */
+const AI_MODELS = [['gemini-flash-latest', 0], ['gemini-flash-lite-latest', 1000], ['gemini-3.6-flash', 2000], ['gemini-flash-latest', 5000]];
+/** 混んでいる・回数を超えた・モデルがないときは次のモデルに聞く。全部だめなら、最初に断られた理由を伝える */
+async function aiAsk(body) {
+  let first;
+  for (const [model, ms] of AI_MODELS) {
+    if (ms) await new Promise(r => setTimeout(r, ms));
+    const r = await ask('ai', db.aiKey, model, body), n = r.indexOf('\n'), st = +r.slice(0, n), text = r.slice(n + 1);
+    if (st < 500 && st !== 429 && st !== 404) return aiRead(st, text);
+    first = first || [st, text];
+  }
+  return aiRead(...first);
 }
 const aiState = { wait: '', key: false, photo: false, draft: '' };
 function aiView(id) {
@@ -231,8 +244,7 @@ function aiView(id) {
     t.push(mine); aiState.wait = id; aiState.draft = ''; again();
     try {
       const photo = aiState.photo && pic ? await fetch('photos/' + pic).then(r => r.blob()).then(b => shrink(b, 1280)) : null;
-      const r = await ask('ai', db.aiKey, JSON.stringify(aiRequest(aiFacts(byId(id) || p, today()), t, photo))), n = r.indexOf('\n');
-      t.push({ text: aiRead(+r.slice(0, n), r.slice(n + 1)) });
+      t.push({ text: await aiAsk(JSON.stringify(aiRequest(aiFacts(byId(id) || p, today()), t, photo))) });
     } catch (e) { t.splice(t.indexOf(mine), 1); if (!aiState.draft) aiState.draft = q; show(e.message, true); }
     aiState.wait = ''; again();
   };
