@@ -6,7 +6,7 @@ def v = appVersion.tokenize('.')*.toInteger()
 
 // 図鑑のデータはパソコン版と同じものを使う
 def zukan = tasks.register('copyZukan', Sync) {
-    from('../../data') { include 'catalog.txt', 'cultivars.txt' }
+    from('../../data') { include 'catalog.txt', 'cultivars.txt', 'ai.txt' }
     into layout.buildDirectory.dir('zukan/data')
 }
 

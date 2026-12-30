@@ -54,7 +54,7 @@ public class NativeTest {
     int status(String path) { int s = a.serve(Uri.parse(MainActivity.ORIGIN + path)).getStatusCode(); return s == 404 ? 404 : 200; }
 
     @Test public void assetsAndPairing() {
-        for (String f : new String[]{"index.html", "app.js", "data/catalog.txt", "data/cultivars.txt"}) assertEquals(f, 200, status(f));
+        for (String f : new String[]{"index.html", "app.js", "data/catalog.txt", "data/cultivars.txt", "data/ai.txt"}) assertEquals(f, 200, status(f));
         assertEquals("http://192.168.1.5:8765/abcdefgh1234", n.pairing());
         assertEquals("", n.pairing());
         assertFalse(n.version().isEmpty());
@@ -76,6 +76,12 @@ public class NativeTest {
             assertThrows(java.io.IOException.class, () -> MainActivity.http("GET", u + "/none", null));
         } finally { s.close(); }
         assertThrows(java.io.IOException.class, () -> MainActivity.http("GET", "http://8.8.8.8/x", null));
+    }
+
+    @Test public void aiKey() {
+        assertTrue(MainActivity.AI.startsWith("https://generativelanguage.googleapis.com/"));
+        // 改行などの入ったキーは、送る前に断る
+        for (String k : new String[]{"", "a b", "a\r\nX: y", "キー"}) assertThrows(java.io.IOException.class, () -> MainActivity.ai(k, new byte[0]));
     }
 
     @Test public void update() throws Exception {

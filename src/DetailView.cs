@@ -129,7 +129,11 @@ namespace GardenZukan
             carePool = new LabelPool(care, tips);
             taskPool = new LabelPool(taskList, tips);
 
-            foreach (var c in new Control[] { picHero, lblHeroCredit, lblName, lblSub, chips, meterHeat, meterCold, lblMonths, months,
+            var btnAi = Ui.Button("💬 この植物について AI に質問");
+            btnAi.Margin = new Padding(0, 0, 0, 8);
+            btnAi.Click += (s, e) => AskAi();
+            tips.SetToolTip(btnAi, "育て方や困りごとを、文字か声で聞けます");
+            foreach (var c in new Control[] { picHero, lblHeroCredit, lblName, lblSub, chips, btnAi, meterHeat, meterCold, lblMonths, months,
                 lblGallery, gallery, btnCompare, Ui.Heading("手入れの記録"), lblCareSummary, careButtons, logList,
                 Ui.Heading("作業の時期"), taskList,
                 Ui.Heading("説明"), lblDesc, lblDescCredit, Ui.Heading("育て方"), care, lblSites, siteButtons, Ui.Heading("わたしの記録"), lblRecord, buttons })
@@ -151,6 +155,14 @@ namespace GardenZukan
             };
             Resize += (s, e) => Relayout();
             Theme.Changed += () => { if (plant != null) ShowPlant(plant); };
+        }
+
+        /// <summary>選んでいる植物について AI に質問する</summary>
+        public void AskAi()
+        {
+            var p = plant;
+            if (p == null) return;
+            using (var f = new AiForm(p, settings, () => { Changed?.Invoke(p); if (plant == p) ShowPlant(p); })) f.ShowDialog(FindForm());
         }
 
         void Relayout()

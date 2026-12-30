@@ -702,6 +702,7 @@ namespace GardenZukan
             var m = new ContextMenuStrip();
             ((ToolStripMenuItem)m.Items.Add("別の画面で大きく表示", null, (s, e) => OpenDetailWindow(p))).ShortcutKeyDisplayString = "Enter";
             ((ToolStripMenuItem)m.Items.Add("編集…", null, (s, e) => EditPlant(p))).ShortcutKeyDisplayString = "F2";
+            m.Items.Add("💬 AI に質問…", null, (s, e) => detail.AskAi());
             m.Items.Add("写真を追加…", null, (s, e) => detail.AddPhotosDialog());
             if (p != null && p.Photos.Count >= 2) m.Items.Add("成長を比べる…", null, (s, e) => detail.Compare(null));
             m.Items.Add(new ToolStripSeparator());

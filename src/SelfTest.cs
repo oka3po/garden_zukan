@@ -333,6 +333,25 @@ namespace GardenZukan
                 Eq("タグ: 植物名なし", "=", Tag("ありがとうございました\n合計 598円"));
             }
 
+            // AI への質問
+            {
+                var ap = new Plant { Name = "バラ", Cultivar = "カクテル", Genre = "バラ", Shop = "ひみつの店", Price = "980", Url = "https://example.com/x", Note = "鉢植え" };
+                ap.AddLog("水やり", new DateTime(2025, 6, 1));
+                var facts = Ai.Facts(ap, -5, new DateTime(2025, 6, 2), "玄関");
+                Eq("AI: 植物の情報を添える", true, facts.Contains("品種名: カクテル") && facts.Contains("植えている場所: 玄関") && facts.Contains("2025-06-01 水やり") && facts.Contains("今日: 2025-06-02"));
+                Eq("AI: お店・価格・購入ページは送らない", false, facts.Contains("ひみつ") || facts.Contains("980") || facts.Contains("example"));
+                var turns = Enumerable.Range(0, 31).Select(i => new Ai.Turn { Mine = i % 2 == 0, Text = "t" + i }).ToList();
+                var req = Ai.Request(facts, turns, new byte[] { 1 });
+                var cs = (List<object>)req["contents"];
+                Eq("AI: 長い会話は新しい分だけ、質問から始める", "21 user", cs.Count + " " + ((Dictionary<string, object>)cs[0])["role"]);
+                Eq("AI: 写真は最後の質問にだけ", "1 2", ((List<object>)((Dictionary<string, object>)cs[18])["parts"]).Count + " " + ((List<object>)((Dictionary<string, object>)cs[20])["parts"]).Count);
+                Eq("AI: 答えを読む", "結論\n・水を\n・控える", Ai.Read(200, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"考え中\",\"thought\":true},{\"text\":\"## **結論**\\n* 水を\\n- 控える\\n\"}]},\"finishReason\":\"STOP\"}]}"));
+                string Err(int st, string b) { try { return Ai.Read(st, b); } catch (InvalidOperationException ex) { return ex.Message.Substring(0, 6); } }
+                Eq("AI: 断られた理由", "キーが正しく|Gemini|答えが返って", Err(400, "API_KEY_INVALID") + "|" + Err(429, "") + "|" + Err(200, "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}"));
+                var enc = Ai.Protect("AIzaTest");
+                Eq("AI: キーは暗号化して保存", "True AIzaTest ", !enc.Contains("AIza") + " " + Ai.Unprotect(enc) + " " + Ai.Unprotect("こわれた"));
+            }
+
             // Android アプリとの同期（パソコン側）
             {
                 var id = new string('a', 32);

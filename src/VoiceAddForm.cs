@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using UiKit;
 
@@ -185,28 +184,12 @@ namespace GardenZukan
 
         // ------------------------------------------------------------ 音声入力（Windows の音声入力 Win+H）
 
-        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-
         void StartVoice()
         {
             txt.Focus();
             txt.SelectionStart = txt.TextLength;
             if (txt.TextLength > 0 && !txt.Text.EndsWith("、")) txt.AppendText("、");
-            BeginInvoke((Action)(() =>
-            {
-                try
-                {
-                    const byte LWin = 0x5B, H = 0x48; const uint Up = 2;
-                    keybd_event(LWin, 0, 0, UIntPtr.Zero);
-                    keybd_event(H, 0, 0, UIntPtr.Zero);
-                    keybd_event(H, 0, Up, UIntPtr.Zero);
-                    keybd_event(LWin, 0, Up, UIntPtr.Zero);
-                }
-                catch (Exception)
-                {
-                    MessageBox.Show(this, "音声入力を始められませんでした。入力欄をクリックしてから Windows キー + H を押してください。", Text);
-                }
-            }));
+            BeginInvoke((Action)(() => Ui.StartDictation(this)));
         }
     }
 }
