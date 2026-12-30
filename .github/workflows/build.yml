@@ -32,11 +32,37 @@ jobs:
             dotnet build GardenZukan.csproj -c Release
           fi
 
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Android アプリをビルド
+        # 署名の鍵（Secrets の ANDROID_KEY。「パスワード:鍵ファイルの base64」）があるときだけ、配布用の APK を作る。
+        # 鍵が変わると上書きで更新できなくなるので、鍵なしの APK は配らない（ビルドできるかだけ確かめる）
+        env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          node android/test/sync.test.js
+          cd android
+          if [ -n "$ANDROID_KEY" ]; then
+            export GZ_KEYSTORE="$RUNNER_TEMP/app.jks" GZ_KEYSTORE_PASSWORD="${ANDROID_KEY%%:*}"
+            echo "::add-mask::$GZ_KEYSTORE_PASSWORD"
+            echo "${ANDROID_KEY#*:}" | base64 -d > "$GZ_KEYSTORE"
+            ./gradlew --no-daemon assembleRelease
+            rm -f "$GZ_KEYSTORE"
+          else
+            echo "::notice::ANDROID_KEY がないので、APK は配布に含めません"
+            ./gradlew --no-daemon assembleDebug
+          fi
+
       - name: 配布ファイルをまとめる
         run: |
           mkdir dist
           cp bin/Release/net48/GardenZukan.exe dist/
           cp README.md dist/README.md
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          if [ -f "$apk" ]; then cp "$apk" dist/GardenZukan.apk; fi
 
       - name: Actions の成果物として保存
         uses: actions/upload-artifact@v7
@@ -53,9 +79,9 @@ jobs:
           cd dist && zip -q ../GardenZukan-${{ github.ref_name }}.zip GardenZukan.exe README.md && cd ..
           # GitHub の画面でリリースを作ったとき（タグも一緒に作られる）は、そのリリースに exe を付ける
           if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
-            gh release upload "${{ github.ref_name }}" dist/GardenZukan.exe "GardenZukan-${{ github.ref_name }}.zip" --clobber
+            gh release upload "${{ github.ref_name }}" dist/GardenZukan.exe $(ls dist/GardenZukan.apk 2>/dev/null || true) "GardenZukan-${{ github.ref_name }}.zip" --clobber
           else
-            gh release create "${{ github.ref_name }}" dist/GardenZukan.exe "GardenZukan-${{ github.ref_name }}.zip" \
+            gh release create "${{ github.ref_name }}" dist/GardenZukan.exe $(ls dist/GardenZukan.apk 2>/dev/null || true) "GardenZukan-${{ github.ref_name }}.zip" \
               --title "${{ github.ref_name }}" --generate-notes
           fi
 
@@ -79,5 +105,5 @@ jobs:
           { echo "## 変更点"; echo;
             if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" >/dev/null; then range="$prev..$GITHUB_SHA"; else range="-n 10 $GITHUB_SHA"; fi
             git log --no-merges --pretty='- %s' $range | grep -v -i -E '^- (update readme|merge )' ; } > notes.md
-          gh release create "$tag" dist/GardenZukan.exe "GardenZukan-$tag.zip" \
+          gh release create "$tag" dist/GardenZukan.exe $(ls dist/GardenZukan.apk 2>/dev/null || true) "GardenZukan-$tag.zip" \
             --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md

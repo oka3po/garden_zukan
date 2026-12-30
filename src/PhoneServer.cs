@@ -47,6 +47,9 @@ namespace GardenZukan
         public Func<List<string>, string, string> Log;
         /// <summary>写真を植物のギャラリーに入れる（id, 一時ファイル, 撮った日時）。結果の文を返す</summary>
         public Func<string, string, DateTime, string> AddPhoto;
+        /// <summary>Android アプリとの同期: 今の中身を渡す・変更を受け取る</summary>
+        public Func<Dictionary<string, object>> SyncState;
+        public Func<List<Dictionary<string, object>>, Dictionary<string, object>> SyncApply;
         /// <summary>スマホから登録したとき（ほかのスレッドから呼ばれる）</summary>
         public event Action<string> Logged;
 
@@ -168,9 +171,38 @@ namespace GardenZukan
                         Send(stream, 200, "application/json", Json.Serialize(Plants()));
                     else if (method == "GET" && path.StartsWith(root + "/thumb/") && Cover != null)
                     {
-                        var jpeg = Thumb(path.Substring((root + "/thumb/").Length));
+                        var jpeg = Thumb(Cover(path.Substring((root + "/thumb/").Length)), 240);
                         if (jpeg == null) Send(stream, 404, "text/plain", "no image");
                         else Send(stream, 200, "image/jpeg", jpeg, "private, max-age=600");
+                    }
+                    else if (method == "GET" && path == root + "/sync/state" && SyncState != null)
+                        Send(stream, 200, "application/json", Json.Serialize(SyncState()));
+                    else if (method == "POST" && path == root + "/sync/apply" && SyncApply != null)
+                    {
+                        Dictionary<string, object> done;
+                        try
+                        {
+                            var d = Json.Parse(Encoding.UTF8.GetString(raw)) as Dictionary<string, object>;
+                            if (!(d != null && d.TryGetValue("changes", out var v) && v is List<object> list)) { SendError(stream, "変更を読めませんでした"); return; }
+                            done = SyncApply(list.OfType<Dictionary<string, object>>().ToList());
+                        }
+                        catch (Exception ex) { SendError(stream, "変更を保存できませんでした（" + ex.GetType().Name + "）"); return; }
+                        Send(stream, 200, "application/json", Json.Serialize(done));
+                    }
+                    else if (path == root + "/sync/photo" && SyncState != null)
+                    {
+                        var rel = Regex.Match(query, @"(?:^|&)rel=([^&]+)").Groups[1].Value;
+                        if (method == "POST") SaveUpload(stream, rel, raw);
+                        else
+                        {
+                            var jpeg = PhoneSync.SafeRel(rel) ? Thumb(Store.PhotoPath(rel), 1600) : null;
+                            if (jpeg == null) Send(stream, 404, "text/plain", "no image"); else Send(stream, 200, "image/jpeg", jpeg);
+                        }
+                    }
+                    else if (method == "GET" && path.StartsWith(root + "/sync/cover/") && Cover != null)
+                    {
+                        var jpeg = Thumb(Cover(path.Substring((root + "/sync/cover/").Length)), 640);
+                        if (jpeg == null) Send(stream, 404, "text/plain", "no image"); else Send(stream, 200, "image/jpeg", jpeg);
                     }
                     else if (method == "POST" && path == root + "/log" && Log != null)
                     {
@@ -244,14 +276,34 @@ namespace GardenZukan
             finally { bigWork.Release(); }
         }
 
-        byte[] Thumb(string id)
+        /// <summary>アプリから届いた写真を、植物の写真フォルダに置く（同じ名前がもうあれば、送り直しなのでそのまま）</summary>
+        static void SaveUpload(Stream stream, string rel, byte[] raw)
         {
-            var file = Cover(id);
+            if (!PhoneSync.SafeUpload(rel)) { SendError(stream, "写真の名前が正しくありません"); return; }
+            var dest = Store.PhotoPath(rel);
+            if (!File.Exists(dest))
+            {
+                var tmp = SaveImage(raw);
+                if (tmp == null) { SendError(stream, "画像を読めませんでした"); return; }
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    File.Copy(tmp, dest + ".tmp", true);
+                    if (!File.Exists(dest)) File.Move(dest + ".tmp", dest); else File.Delete(dest + ".tmp");
+                }
+                catch (Exception ex) { SendError(stream, "写真を保存できませんでした（" + ex.GetType().Name + "）"); return; }
+                finally { try { File.Delete(tmp); } catch { } }
+            }
+            Send(stream, 200, "application/json", "{\"ok\":true}");
+        }
+
+        static byte[] Thumb(string file, int max)
+        {
             if (file == null || !File.Exists(file)) return null;
             bigWork.Wait();
             try
             {
-                using (var bmp = Images.Thumb(file, 240))
+                using (var bmp = Images.Thumb(file, max))
                 using (var ms = new MemoryStream())
                 {
                     if (bmp == null) return null;
@@ -324,7 +376,7 @@ namespace GardenZukan
                 var m = Regex.Match(l, @"^content-length:\s*(\d+)", RegexOptions.IgnoreCase);
                 if (m.Success) len = int.Parse(m.Groups[1].Value);
             }
-            var isUpload = Regex.IsMatch(path, @"/(photo/[^/]+|tag)$");
+            var isUpload = Regex.IsMatch(path, @"/(photo/[^/]+|tag|sync/apply|sync/photo\?.*)$");
             if (len > (isUpload ? MaxUpload : 64 * 1024)) return false;
             var bodyBytes = new MemoryStream();
             bodyBytes.Write(all, headerEnd + 4, all.Length - headerEnd - 4);
@@ -477,6 +529,7 @@ textarea:focus,input:focus{outline:2px solid var(--accent);border-color:transpar
 <div class=""count"" id=""count""></div>
 <div id=""rows""></div>
 </section>
+<p class=""note"" id=""app"" hidden style=""margin-top:24px""><a id=""pair"" style=""color:var(--accent)"">📱 Android アプリとつなぐ</a><br>アプリがまだのときは、先に<a href=""https://github.com/oka3po/garden_zukan/releases/latest"" style=""color:var(--accent)"">配布ページ</a>の GardenZukan.apk を入れてください</p>
 <div class=""msg"" id=""msg""></div>
 <input type=""file"" id=""tagFile"" accept=""image/*"" capture=""environment"" hidden>
 <input type=""file"" id=""tagFiles"" accept=""image/*"" multiple hidden>
@@ -636,6 +689,7 @@ $('photoFile').onchange=async e=>{
   show('写真を送っています…');
   try{const j=await api('/photo/'+encodeURIComponent(p.id)+'?t='+(f.lastModified||Date.now()),{method:'POST',body:await shrink(f,2400)});show('✓ '+j.message);await loadList()}catch(e){fail(e)}
 };
+if(/Android/.test(navigator.userAgent)){$('app').hidden=false;$('pair').href='gardenzukan://pair?u='+encodeURIComponent(location.origin+base)}
 if(location.hash==='#list')tab(true);
 </script></body></html>";
     }
