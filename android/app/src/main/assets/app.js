@@ -25,7 +25,7 @@ const byId = id => db.plants.find(p => p.id === id);
 const title = p => p.name + (p.cultivar ? '「' + p.cultivar + '」' : '');
 const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n / 2)), b => b.toString(16).padStart(2, '0')).join('');
 function save() {
-  if (!broken && Native.save(JSON.stringify(db))) return true;
+  try { if (!broken && Native.save(JSON.stringify(db))) return true; } catch { }
   show('保存できませんでした。スマホの空き容量を確かめてください', true); return false;
 }
 const newPlant = o => Object.assign({

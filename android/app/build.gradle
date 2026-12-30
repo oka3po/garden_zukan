@@ -21,6 +21,7 @@ android {
         versionName appVersion
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
+    testOptions { unitTests.includeAndroidResources = true }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     sourceSets.main.assets.srcDirs += layout.buildDirectory.dir('zukan').get().asFile
@@ -33,9 +34,22 @@ android {
 }
 tasks.named('preBuild') { dependsOn zukan }
 
+// Robolectric が使う Android 本体も、Gradle で取っておく（試験の途中でダウンロードしない）
+configurations { androidAll; androidAll15 }
+def androidJar = tasks.register('copyAndroidAll', Copy) { from configurations.androidAll, configurations.androidAll15; into layout.buildDirectory.dir('android-all') }
+tasks.withType(Test).configureEach {
+    dependsOn androidJar
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', layout.buildDirectory.dir('android-all').get().asFile.path
+}
+
 dependencies {
     implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')   // 部品どうしの版の食い違いを防ぐ
     implementation 'androidx.core:core:1.13.1'
     // 日本語の文字認識。スマホの中だけで動き、写真を外に送らない
     implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+    testImplementation 'junit:junit:4.13.2'
+    androidAll('org.robolectric:android-all-instrumented:14-robolectric-10818077-i7') { transitive = false }
+    androidAll15('org.robolectric:android-all-instrumented:15-robolectric-12650502-i7') { transitive = false }
+    testImplementation 'org.robolectric:robolectric:4.14.1'
 }
