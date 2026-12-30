@@ -953,6 +953,12 @@ namespace GardenZukan
                     try { var t = Images.Auto(p); return t.Wait(8000) ? t.Result?.File : null; } catch { return null; }
                 },
                 Log = (ids, kind) => (string)Invoke((Func<string>)(() => PhoneLog(ids, kind))),
+                SyncState = () => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)(() =>
+                {
+                    if (Store.IsShared) PullOtherPc();
+                    return PhoneSync.State(plants, settings);
+                })),
+                SyncApply = changes => (Dictionary<string, object>)Invoke((Func<Dictionary<string, object>>)(() => PhoneSyncApply(changes))),
                 AddPhoto = (id, file, when) => (string)Invoke((Func<string>)(() =>
                 {
                     var p = plants.FirstOrDefault(x => x.Id == id);
@@ -973,6 +979,23 @@ namespace GardenZukan
             }
             phoneServer = srv;
             return null;
+        }
+
+        /// <summary>Android アプリからの変更を入れて保存する</summary>
+        Dictionary<string, object> PhoneSyncApply(List<Dictionary<string, object>> changes)
+        {
+            var ok = PhoneSync.Apply(plants, changes);
+            if (ok.Count > 0)
+            {
+                Save();
+                if (current != null) current = plants.FirstOrDefault(p => p.Id == current.Id);
+                RefreshAll();
+                detail.ShowPlant(current);
+                lblStatus.Text = "Android アプリと同期しました（" + ok.Count + " 件の変更・" + DateTime.Now.ToString("HH:mm") + "）";
+            }
+            var revs = plants.Where(p => ok.Contains(p.Id)).ToDictionary(p => p.Id, p => (object)PhoneSync.Rev(p));
+            foreach (var id in ok) if (!revs.ContainsKey(id)) revs[id] = "";
+            return new Dictionary<string, object> { ["ok"] = revs };
         }
 
         /// <summary>スマホの登録の一覧に出す 1 件（名札の写真から）</summary>

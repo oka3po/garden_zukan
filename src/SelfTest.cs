@@ -333,6 +333,26 @@ namespace GardenZukan
                 Eq("タグ: 植物名なし", "=", Tag("ありがとうございました\n合計 598円"));
             }
 
+            // Android アプリとの同期（パソコン側）
+            {
+                var id = new string('a', 32);
+                var pl = new List<Plant> { new Plant { Id = id, Name = "バラ", Cultivar = "カクテル" } };
+                var same = pl[0];
+                Dictionary<string, object> Change(string cid, string rev, Plant p) => new Dictionary<string, object> { ["id"] = cid, ["rev"] = rev, ["plant"] = p?.ToJson() };
+                Plant Copy(Action<Plant> edit) { var c = Plant.FromJson(Json.Parse(Json.Serialize(pl[0].ToJson())) as Dictionary<string, object>); edit(c); return c; }
+                Eq("同期: 印は読み書きで変わらない", PhoneSync.Rev(pl[0]), PhoneSync.Rev(Copy(c => { })));
+                Eq("同期: 印が違えば断る", 0, PhoneSync.Apply(pl, new List<Dictionary<string, object>> { Change(id, "zzz", Copy(c => c.Note = "x")) }).Count);
+                Eq("同期: 変更を入れる", 1, PhoneSync.Apply(pl, new List<Dictionary<string, object>> { Change(id, PhoneSync.Rev(pl[0]), Copy(c => { c.Note = "x"; c.AddLog("水やり", DateTime.Today); })) }).Count);
+                Eq("同期: 同じ物の中身だけ変わる", "True x 1", ReferenceEquals(same, pl[0]) + " " + same.Note + " " + same.Logs.Count);
+                Eq("同期: ほかのフォルダを指す写真は断る", 0, PhoneSync.Apply(pl, new List<Dictionary<string, object>> { Change(id, PhoneSync.Rev(pl[0]), Copy(c => c.Photos.Add("../../x.jpg"))) }).Count);
+                Eq("同期: 写真の名前", "True False False False", string.Join(" ", new[] { id + "/20250101_120000_ab12.jpg", id + "/../x.jpg", "C:/x.jpg", id + "/20250101_120000_ab12.jpg\n" }.Select(PhoneSync.SafeUpload)));
+                var nid = new string('b', 32);
+                PhoneSync.Apply(pl, new List<Dictionary<string, object>> { Change(nid, "", new Plant { Id = nid, Name = "ミモザ" }), Change(id, "古い", null) });
+                Eq("同期: 新しい植物は入り、印の古い削除は断る", "バラ,ミモザ", string.Join(",", pl.Select(p => p.Name)));
+                PhoneSync.Apply(pl, new List<Dictionary<string, object>> { Change(id, PhoneSync.Rev(pl[0]), null) });
+                Eq("同期: 削除", "ミモザ", string.Join(",", pl.Select(p => p.Name)));
+            }
+
             // 壊れたデータ: 控えから戻し、良い控えを壊れたもので上書きしない
             {
                 var dirBefore = Store.Dir; var localBefore = Store.LocalDir; var problemBefore = Store.LoadProblem;

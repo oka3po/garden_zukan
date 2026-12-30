@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+// 版はパソコン版と同じ（GardenZukan.csproj の <Version>）
+def appVersion = (file('../../GardenZukan.csproj').text =~ /<Version>(\d+\.\d+\.\d+)<\/Version>/)[0][1]
+def v = appVersion.tokenize('.')*.toInteger()
+
+// 図鑑のデータはパソコン版と同じものを使う
+def zukan = tasks.register('copyZukan', Sync) {
+    from('../../data') { include 'catalog.txt', 'cultivars.txt' }
+    into layout.buildDirectory.dir('zukan/data')
+}
+
+android {
+    namespace 'jp.gardenzukan'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'jp.gardenzukan'
+        minSdk 26
+        targetSdk 34
+        versionCode v[0] * 10000 + v[1] * 100 + v[2]
+        versionName appVersion
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets.main.assets.srcDirs += layout.buildDirectory.dir('zukan').get().asFile
+    // 署名の鍵はリポジトリに入れず、環境変数で渡す
+    def key = System.getenv('GZ_KEYSTORE')
+    if (key) {
+        signingConfigs { release { storeFile file(key); storePassword System.getenv('GZ_KEYSTORE_PASSWORD'); keyAlias 'gardenzukan'; keyPassword System.getenv('GZ_KEYSTORE_PASSWORD') } }
+        buildTypes.release.signingConfig signingConfigs.release
+    }
+}
+tasks.named('preBuild') { dependsOn zukan }
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')   // 部品どうしの版の食い違いを防ぐ
+    implementation 'androidx.core:core:1.13.1'
+    // 日本語の文字認識。スマホの中だけで動き、写真を外に送らない
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+}
