@@ -248,6 +248,28 @@ public class MainActivity extends Activity {
         } finally { c.disconnect(); }
     }
 
+    static final String AI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent";
+
+    /** AI（Gemini）に質問を送る。「HTTP の番号」と改行のあとに返事の中身を返す */
+    static String ai(String key, byte[] body) throws IOException {
+        if (!key.matches("[!-~]{1,300}")) throw new IOException("キーが正しくありません");
+        HttpURLConnection c = (HttpURLConnection) new URL(AI).openConnection();
+        try {
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(90000);
+            c.setInstanceFollowRedirects(false);
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(body.length);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            c.setRequestProperty("x-goog-api-key", key);
+            try (OutputStream o = c.getOutputStream()) { o.write(body); }
+            int code = c.getResponseCode();
+            InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+            return code + "\n" + (in == null ? "" : new String(read(in, 4 << 20), StandardCharsets.UTF_8));
+        } finally { c.disconnect(); }
+    }
+
     static boolean home(InetAddress a) {
         byte[] b = a.getAddress();
         return a.isSiteLocalAddress() || a.isLoopbackAddress() || b.length == 4 && (b[0] & 255) == 100 && (b[1] & 0xC0) == 64;
@@ -382,6 +404,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void http(String id, String method, String url, String body) {
             later(id, () -> new String(MainActivity.http(method, url, "POST".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : null), StandardCharsets.UTF_8));
         }
+        @JavascriptInterface public void ai(String id, String key, String body) {
+            later(id, () -> { try { return MainActivity.ai(key, body.getBytes(StandardCharsets.UTF_8)); } catch (java.net.UnknownHostException | java.net.SocketException | java.net.SocketTimeoutException | javax.net.ssl.SSLException e) { throw new IOException("Gemini につながりませんでした。インターネットの接続を確かめてください"); } });
+        }
         @JavascriptInterface public void latest(String id) { later(id, MainActivity::latest); }
         /** このアプリからアプリを入れることが、許可されているか */
         @JavascriptInterface public boolean canInstall() { return getPackageManager().canRequestPackageInstalls(); }
@@ -420,13 +445,13 @@ public class MainActivity extends Activity {
                 } catch (Throwable e) { done(id, false, "文字を読めませんでした"); }
             });
         }
-        @JavascriptInterface public void speech(String id) {
+        @JavascriptInterface public void speech(String id, String prompt) {
             runOnUiThread(() -> {
                 if (speechId != null) done(speechId, true, "");
                 speechId = id;
                 try {
                     startActivityForResult(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP").putExtra(RecognizerIntent.EXTRA_PROMPT, "植物名と品種名を話してください"), SPEECH);
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP").putExtra(RecognizerIntent.EXTRA_PROMPT, prompt), SPEECH);
                 } catch (ActivityNotFoundException e) { speechId = null; done(id, false, "このスマホには声の入力がありません。キーボードのマイクを使ってください"); }
             });
         }

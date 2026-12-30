@@ -168,6 +168,7 @@ function detail(id) {
     wait ? h('p.sub', 'まだ届いていない写真が ' + wait + ' 枚あります（同期すると届きます）') : '',
     h('div.row', { style: 'margin-top:12px' }, act('💧', '水やり', '水やり', lastLog(p, '水やり') === today()), act('🌱', '肥料', '肥料', lastLog(p, '肥料') === today()), act('✿', '咲いた', '咲いた', p.blooms.includes(today()))),
     h('div.row', { style: 'margin-top:8px' }, h('button.grow', { onclick: () => choose('shot', f => addPhotos(id, f)) }, '📷 写真を撮る'), h('button.grow', { onclick: () => choose('pick', f => addPhotos(id, f)) }, '🖼 写真から選ぶ')),
+    h('button', { style: 'width:100%;margin-top:8px', onclick: () => { aiState.draft = ''; aiState.photo = false; aiState.key = false; open(() => aiView(id)); } }, '💬 この植物について AI に質問'),
     rel.length ? h('div', h('h2', m + ' 月の作業'), rel.map(t => h('p', h('b', t.kind + '　'), t.text))) : '',
     h('h2', '花の時期'), h('div.months', Array.from({ length: 12 }, (_, i) => i + 1).map(i => h('i' + (e && e.flowers.includes(i) ? '.f' : '') + (i === m ? '.now' : ''), i + (mine.has(i) ? '✿' : '')))),
     mine.size ? h('p.sub', '✿ は自分の庭で咲いた月') : '',
@@ -179,6 +180,75 @@ function detail(id) {
     h('h2', 'わたしの記録'), dl([['購入', Sync.allPurchases(p).map(x => [x.date, x.shop, x.price].filter(Boolean).join('　')).filter(Boolean).join('\n')], ['メモ', p.note]]),
     logs.length ? h('div.logs', logs.slice(0, 60).map(l => h('div.row', h('span.sub', { style: 'width:6.2em' }, l.d.replace(/-/g, '/')), h('span.grow', l.t), h('button', { 'aria-label': 'この記録を消す', onclick: () => { if (confirm(l.d + ' の記録を消しますか？')) { l.del(); save(); again(); } } }, '✕')))) : h('p.sub', '水やりなどの記録はまだありません。'),
   ].filter(Boolean);
+}
+// ------------------------------------------------------------ AI に質問（Google の Gemini）
+let aiPrompt = '';
+const talks = new Map();       // 植物の id → [{ mine, text }]（アプリを閉じるまで）
+const AI_SAMPLES = ['今の時期にすることは？', '水やりはどのくらい？', '葉が黄色いのはなぜ？', '冬越しのしかたは？', '花を増やすには？'];
+/** 質問に添える植物の情報（お店・価格・購入ページは送らない）。パソコン版の Ai.Facts と同じ内容にする */
+function aiFacts(p, now) {
+  const e = Core.entryOf(p), l = [], add = (k, v) => { if (v && v.trim() && v !== '—') l.push(k + ': ' + v.trim()); }, desc = a => [...a].sort().reverse();
+  const cold = coldOf(p), heat = heatOf(p);
+  add('今日', now); add('植物名', p.name); add('品種名', p.cultivar); add('ジャンル', p.genre);
+  if (e) { add('図鑑での名前', e.name); add('学名', e.scientific); }
+  add('状態', !p.status ? '育てている' : p.status + (p.statusDate ? '（' + p.statusDate + '）' : ''));
+  add('植えている場所', place(p)); add('庭の冬の最低気温', Core.temp(db.winterMin));
+  if (cold != null) add('耐えられる寒さの目安', Core.temp(cold));
+  if (heat > 0) add('耐暑性', Core.HEAT[heat]);
+  if (e) { add('日当たり', e.sun); add('水やりの目安', e.water); if (e.flowers.length) add('花の時期', e.flowers.map(m => m + '月').join('・')); }
+  add('購入日', p.purchased); add('庭で咲いた日', desc(p.blooms || []).slice(0, 5).join('、'));
+  const logs = (p.logs || []).map((x, i) => [x, i]).sort((a, b) => a[0].date < b[0].date ? 1 : a[0].date > b[0].date ? -1 : a[1] - b[1]).slice(0, 15).map(([x]) => x.date + ' ' + x.kind + (x.note ? '（' + x.note + '）' : ''));
+  add('最近の手入れの記録', logs.length ? logs.join('、') : 'なし'); add('メモ', (p.note || '').slice(0, 500));
+  return l.join('\n');
+}
+function aiRequest(facts, turns, photo) {
+  let t = turns.slice(-21); while (t.length && !t[0].mine) t = t.slice(1);
+  return { systemInstruction: { parts: [{ text: aiPrompt + '\n\nこの植物の情報:\n' + facts }] },
+    contents: t.map((x, i) => ({ role: x.mine ? 'user' : 'model', parts: [...photo && i === t.length - 1 ? [{ inlineData: { mimeType: 'image/jpeg', data: photo } }] : [], { text: x.text }] })),
+    generationConfig: { maxOutputTokens: 8192 } };
+}
+function aiRead(status, body) {
+  if (status !== 200) throw new Error(status === 401 || status === 403 || status === 400 && body.includes('API_KEY_INVALID') ? 'キーが正しくないか、使えない設定になっています。作ったばかりなら 1 分ほど待ち、だめなら「キーの設定」で入れ直してください。'
+    : status === 429 ? 'Gemini の使える回数を超えました。少し待つか、明日もう一度試してください。' : status === 404 ? 'Gemini のモデルが見つかりません。アプリを新しい版にしてください。'
+    : status >= 500 ? 'Gemini が混み合っています。少し待ってから、もう一度送ってください。' : 'Gemini に受け付けてもらえませんでした（' + status + '）。');
+  const c = (JSON.parse(body).candidates || [])[0] || {}, parts = (c.content || {}).parts || [];
+  const text = parts.filter(x => !x.thought).map(x => x.text || '').join('').replace(/\*\*/g, '').replace(/^#{1,6} +/gm, '').replace(/^( *)[*-] +/gm, '$1・').trim();
+  if (!text) throw new Error('答えが返ってきませんでした。聞き方を変えて、もう一度試してください。');
+  return c.finishReason === 'MAX_TOKENS' ? text + '\n（長いので、途中で切れています）' : text;
+}
+const aiState = { wait: '', key: false, photo: false, draft: '' };
+function aiView(id) {
+  const p = byId(id); if (!p) return [head('AI に質問')];
+  const turns = talks.get(id) || [], again = () => { if (overs.length && $('ask')) { drawOver(true); const o = $('over'); o.scrollTop = o.scrollHeight; } };
+  const setup = !db.aiKey || aiState.key, waiting = aiState.wait;
+  const key = h('input', { type: 'password', placeholder: 'ここにキーを貼り付け', 'aria-label': 'Gemini のキー', autocomplete: 'off' });
+  const text = h('textarea', { id: 'ask', rows: 2, maxLength: 1000, placeholder: '例: つぼみが落ちるのはなぜ？', 'aria-label': '質問', value: aiState.draft, oninput: e => { aiState.draft = e.target.value; } });
+  const pic = [...p.photos].filter(r => files.has(r)).sort((a, b) => a.split('/').pop() < b.split('/').pop() ? 1 : -1)[0];
+  const send = async q => {
+    q = q.trim(); if (!q || aiState.wait) return;
+    if (!db.aiKey) return show('先にキーを入れてください', true);
+    const t = talks.get(id) || talks.set(id, []).get(id), mine = { mine: true, text: q };
+    t.push(mine); aiState.wait = id; aiState.draft = ''; again();
+    try {
+      const photo = aiState.photo && pic ? await fetch('photos/' + pic).then(r => r.blob()).then(b => shrink(b, 1280)) : null;
+      const r = await ask('ai', db.aiKey, JSON.stringify(aiRequest(aiFacts(byId(id) || p, today()), t, photo))), n = r.indexOf('\n');
+      t.push({ text: aiRead(+r.slice(0, n), r.slice(n + 1)) });
+    } catch (e) { t.splice(t.indexOf(mine), 1); if (!aiState.draft) aiState.draft = q; show(e.message, true); }
+    aiState.wait = ''; again();
+  };
+  const keep = i => { const now = byId(id); if (!now) return; const add = '【AI に質問 ' + today() + '】' + turns[i - 1].text + '\n' + turns[i].text; if ((now.note || '').includes(add)) return show('この答えは、もうメモにあります'); now.note = (now.note || '').trim() ? now.note.trimEnd() + '\n\n' + add : add; if (save()) show('この植物のメモに残しました'); };
+  return [head('AI に質問', h('button', { onclick: () => { aiState.key = !aiState.key; drawOver(true); } }, 'キーの設定')), h('h1', title(p)),
+    setup ? h('div.item', h('p', 'Google の Gemini を使います。はじめに 1 回だけ、キーを入れてください。'),
+      h('ol', { style: 'padding-left:1.3em' }, h('li', '「キーを作るページ」を開き、Google アカウントでログインして「API キーを作成」を押します。'), h('li', 'できたキーをコピーして、下に貼り付けます。')),
+      h('button', { onclick: () => Native.browse('https://aistudio.google.com/apikey') }, 'キーを作るページ'), h('div.row', { style: 'margin:8px 0' }, key, h('button.main', { onclick: () => { const k = key.value.trim(); if (!/^[!-~]+$/.test(k)) return show('キーを貼り付けてください', true); db.aiKey = k; aiState.key = false; if (save()) show('キーを保存しました。質問できます'); drawOver(true); } }, '保存')),
+      db.aiKey ? h('button.danger', { onclick: () => { if (confirm('このスマホからキーを消しますか？')) { delete db.aiKey; save(); drawOver(true); } } }, 'キーを消す') : '',
+      h('p.sub', 'キーはこのスマホの中にだけ保存します。質問と、この植物の名前・場所・手入れの記録・メモ（チェックを付けたときは写真も）を Google に送ります。無料の枠では、送った内容が Google のサービスの改善に使われ、担当者が読むこともあります。人に知られたくないことは、質問やメモに書かないでください。')) : '',
+    ...turns.map((t, i) => t.mine ? h('div.say.me', t.text) : h('div.say', t.text, h('button', { onclick: () => keep(i) }, 'メモに残す'))),
+    waiting === id ? h('div.say', '考えています…') : '',
+    turns.length || setup ? '' : h('div.chips.wrap', AI_SAMPLES.map(q => h('button', { onclick: () => send(q) }, q))),
+    setup ? '' : h('div.foot', text, pic ? h('label.row', { style: 'margin:6px 0' }, h('input', { type: 'checkbox', checked: aiState.photo, onchange: e => aiState.photo = e.target.checked }), 'いちばん新しい写真も見せる') : '',
+      h('div.row', { style: 'margin-top:8px' }, h('button.grow', { disabled: !!waiting, onclick: async () => { try { const s = await ask('speech', '質問を話してください'); if (s) { aiState.draft = (aiState.draft.trim() + ' ' + s).trim(); again(); } } catch (e) { show(e.message, true); } } }, '🎤 話す'),
+        h('button.main.grow', { disabled: !!waiting, onclick: () => send(text.value) }, '質問する')), h('p.sub', '答えは間違うことがあります。'))].filter(Boolean);
 }
 async function addPhotos(id, list) {
   let n = 0;
@@ -233,7 +303,7 @@ function addView() {
   const common = (k, label, vals) => h('label', h('span', label), h('input', { value: setup[k], oninput: e => setup[k] = e.target.value, placeholder: vals.slice(0, 3).join('・') }));
   return [h('h1', '植物を登録'), word, hits,
     h('div.row', h('button.grow', { onclick: async () => {
-      try { const text = await ask('speech'); if (!text) return; const got = Core.fromSpoken(text, db.genres); if (!got.length) return show('植物名を聞き取れませんでした: ' + text, true); got.forEach(c => push(Object.assign(c, { on: !dupOf(c) }))); show('「' + text + '」'); }
+      try { const text = await ask('speech', '植物名と品種名を話してください'); if (!text) return; const got = Core.fromSpoken(text, db.genres); if (!got.length) return show('植物名を聞き取れませんでした: ' + text, true); got.forEach(c => push(Object.assign(c, { on: !dupOf(c) }))); show('「' + text + '」'); }
       catch (e) { show(e.message, true); }
     } }, '🎤 話す'), h('button.grow', { onclick: () => choose('shot', tags) }, '📷 名札を撮る')),
     h('button', { style: 'width:100%;margin-top:8px', onclick: () => choose('pick', tags) }, '🖼 名札の写真をまとめて選ぶ'),
@@ -441,8 +511,8 @@ document.addEventListener('visibilitychange', () => {
 
 // ------------------------------------------------------------ はじまり
 (async () => {
-  const [a, b] = await Promise.all(['data/catalog.txt', 'data/cultivars.txt'].map(u => fetch(u).then(r => r.text())));
-  Core.load(a, b);
+  const [a, b, c] = await Promise.all(['data/catalog.txt', 'data/cultivars.txt', 'data/ai.txt'].map(u => fetch(u).then(r => r.text())));
+  Core.load(a, b); aiPrompt = c.replace(/\r\n/g, '\n').trim();
   try { const t = Native.load(); if (t) Object.assign(db, JSON.parse(t)); }
   catch { broken = true; }
   const f = JSON.parse(Native.files()); files = new Set(f.photos); covers = new Set(f.covers);

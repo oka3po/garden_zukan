@@ -297,7 +297,7 @@ namespace GardenZukan
             Send(stream, 200, "application/json", "{\"ok\":true}");
         }
 
-        static byte[] Thumb(string file, int max)
+        internal static byte[] Thumb(string file, int max)
         {
             if (file == null || !File.Exists(file)) return null;
             bigWork.Wait();

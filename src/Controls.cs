@@ -78,6 +78,25 @@ namespace GardenZukan
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+        /// <summary>Windows の音声入力（Win+H）を、今の入力欄で始める</summary>
+        public static void StartDictation(Form f)
+        {
+            try
+            {
+                const byte LWin = 0x5B, H = 0x48; const uint Up = 2;
+                keybd_event(LWin, 0, 0, UIntPtr.Zero);
+                keybd_event(H, 0, 0, UIntPtr.Zero);
+                keybd_event(H, 0, Up, UIntPtr.Zero);
+                keybd_event(LWin, 0, Up, UIntPtr.Zero);
+            }
+            catch (Exception)
+            {
+                MessageBox.Show(f, "音声入力を始められませんでした。入力欄をクリックしてから Windows キー + H を押してください。", f.Text);
+            }
+        }
+
         /// <summary>下に並べるボタンの列（右寄せ）</summary>
         public static FlowLayoutPanel ButtonRow(params Control[] buttons)
         {

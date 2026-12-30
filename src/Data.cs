@@ -540,6 +540,8 @@ namespace GardenZukan
         public int PhonePort = 8765;
         public string PhoneToken = "";     // スマホのページのアドレスに入れる合言葉
 
+        public string AiKey = "";          // AI（Gemini）のキー。暗号化したもの（この PC だけ）
+
         public bool HasPlace => !double.IsNaN(Latitude) && !double.IsNaN(Longitude);
 
         public static readonly string[] DefaultGenres =
@@ -550,7 +552,7 @@ namespace GardenZukan
         static string BackupPath => Path.Combine(Store.Dir, "settings.backup.json");
 
         /// <summary>PC ごとの設定（共有フォルダを使うときも、この PC にだけ保存する）</summary>
-        public static readonly string[] LocalKeys = { "x", "y", "w", "h", "split1", "split2", "maximized", "theme", "cardSize", "listFolder", "updateChecked", "phoneOn", "phonePort", "phoneToken" };
+        public static readonly string[] LocalKeys = { "x", "y", "w", "h", "split1", "split2", "maximized", "theme", "cardSize", "listFolder", "updateChecked", "phoneOn", "phonePort", "phoneToken", "aiKey" };
 
         // 最後に読み書きした共有の設定（キーごとの JSON）と、ファイルの日時
         Dictionary<string, string> basis = new Dictionary<string, string>();
@@ -640,6 +642,7 @@ namespace GardenZukan
             s.PhoneOn = B("phoneOn") ?? s.PhoneOn;
             s.PhonePort = (int)(N("phonePort") ?? s.PhonePort);
             s.PhoneToken = S("phoneToken") ?? s.PhoneToken;
+            s.AiKey = S("aiKey") ?? s.AiKey;
             var sl = L("sites");
             if (sl != null)
                 s.Sites = sl.OfType<Dictionary<string, object>>()
@@ -658,7 +661,7 @@ namespace GardenZukan
             ["weather"] = WeatherOn, ["hotDay"] = HotDay, ["listFolder"] = ListFolder,
             ["updateCheck"] = UpdateCheck, ["updateChecked"] = UpdateChecked, ["skipVersion"] = SkipVersion,
             ["importedLists"] = ImportedLists.Cast<object>().ToList(), ["mapImage"] = MapImage, ["pinScale"] = PinScale, ["pinPhotos"] = PinPhotos,
-            ["phoneOn"] = PhoneOn, ["phonePort"] = (double)PhonePort, ["phoneToken"] = PhoneToken,
+            ["phoneOn"] = PhoneOn, ["phonePort"] = (double)PhonePort, ["phoneToken"] = PhoneToken, ["aiKey"] = AiKey,
             ["maps"] = Maps.Select(x => (object)x.ToJson()).ToList(),
             ["sites"] = Sites.Select(x => (object)new Dictionary<string, object> { ["name"] = x.Name, ["url"] = x.Url }).ToList(),
         };
