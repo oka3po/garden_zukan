@@ -1,5 +1,6 @@
 package jp.gardenzukan;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
@@ -9,8 +10,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +26,7 @@ import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -64,13 +69,14 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     /** Android がアプリ内の表示用に取ってある名前（外にはつながらない） */
     static final String ORIGIN = "https://appassets.androidplatform.net/";
-    static final int FILES = 1, SPEECH = 2;
+    static final int FILES = 1, SPEECH = 2, CAMERA = 3;
     static final String PHOTO = "[0-9A-Za-z_\\-]{1,64}/[0-9A-Za-z_\\-][0-9A-Za-z_\\-.]{0,89}", COVER = "[0-9A-Za-z_\\-]{1,64}";
 
     WebView web;
     final ExecutorService pool = Executors.newFixedThreadPool(4);
     ValueCallback<Uri[]> chooser;
     Uri shot;
+    PermissionRequest live;         // 許可を待っている、画面の中のカメラ
     String speechId, pairing;
     TextRecognizer reader;
 
@@ -93,6 +99,15 @@ public class MainActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) { return choose(cb, p); }
+            /** 「同じ角度で撮る」のカメラ。アプリの画面からの、映像だけを許す */
+            @Override public void onPermissionRequest(PermissionRequest r) {
+                String[] w = r.getResources();
+                if (!r.getOrigin().toString().startsWith(ORIGIN.substring(0, ORIGIN.length() - 1)) || w.length != 1 || !PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(w[0])) { r.deny(); return; }
+                if (camera()) { r.grant(w); return; }
+                if (live != null) live.deny();
+                live = r; requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA);
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest r) { if (live == r) live = null; }
         });
         setContentView(web);
         pairing = pairUrl(getIntent());
@@ -133,6 +148,7 @@ public class MainActivity extends Activity {
         String path = u.getPath() == null ? "" : u.getPath().replaceFirst("^/", "");
         try {
             if (!u.toString().startsWith(ORIGIN)) throw new IOException();
+            if (path.startsWith("thumbs/")) return new WebResourceResponse("image/jpeg", null, new FileInputStream(thumb(path.substring(7))));
             if (path.startsWith("photos/") || path.startsWith("covers/")) return new WebResourceResponse("image/jpeg", null, new FileInputStream(local(path)));
             String type = path.endsWith(".html") ? "text/html" : path.endsWith(".js") ? "text/javascript" : path.endsWith(".css") ? "text/css" : "text/plain";
             return new WebResourceResponse(type, "utf-8", getAssets().open(path));
@@ -145,6 +161,30 @@ public class MainActivity extends Activity {
     File local(String path) throws IOException {
         if (path.contains("..") || !(path.matches("photos/" + PHOTO) || path.matches("covers/" + COVER))) throw new IOException("ファイル名が正しくありません");
         return new File(getFilesDir(), path);
+    }
+
+    /** アルバム用の小さな写真。なければ作って、キャッシュに置く */
+    File thumb(String rel) throws IOException {
+        File src = local("photos/" + rel), f = new File(getCacheDir(), "thumbs/" + rel);
+        if (!src.isFile()) throw new IOException("写真がありません");
+        if (f.isFile() && f.lastModified() >= src.lastModified()) return f;
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(src.getPath(), o);
+        int side = Math.min(o.outWidth, o.outHeight);
+        if (side <= 0) throw new IOException("画像を読めませんでした");
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = 1;
+        while (side / (o.inSampleSize * 2) >= 320) o.inSampleSize *= 2;
+        Bitmap b = BitmapFactory.decodeFile(src.getPath(), o);
+        if (b == null) throw new IOException("画像を読めませんでした");
+        // パソコンから来た写真は、向きが撮影情報にだけ入っていることがある
+        int way = new ExifInterface(src.getPath()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1), turn = way == 3 ? 180 : way == 6 ? 90 : way == 8 ? 270 : 0;
+        if (turn != 0) { Matrix m = new Matrix(); m.postRotate(turn); b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true); }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 80, out);
+        write(f, out.toByteArray());
+        return f;
     }
 
     /** 途中で止まっても壊れないように、別の名前で書いてから置き換える */
@@ -167,12 +207,34 @@ public class MainActivity extends Activity {
     static void clean(File dir) { File[] l = dir.listFiles(); if (l != null) for (File f : l) f.delete(); }
 
     // ------------------------------------------------------------ 写真を撮る・選ぶ
+    boolean camera() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
+
     boolean choose(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams p) {
         if (chooser != null) chooser.onReceiveValue(null);
         chooser = cb; shot = null;
+        // カメラの許可を使うアプリは、カメラのアプリを開くときにも許可が要る
+        if (p.isCaptureEnabled() && !camera()) requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA);
+        else pickFiles(p.isCaptureEnabled(), p.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        return true;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        super.onRequestPermissionsResult(code, names, results);
+        if (code != CAMERA) return;
+        boolean ok = camera();
+        PermissionRequest r = live; live = null;
+        if (r != null) { if (ok) r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE}); else r.deny(); return; }
+        if (chooser == null) return;
+        if (ok) { pickFiles(true, false); return; }
+        chooser.onReceiveValue(null); chooser = null;
+        js("show('カメラの許可がありません。スマホの設定で、このアプリの「カメラ」を許可してください',true)");
+    }
+
+    void pickFiles(boolean capture, boolean many) {
         try {
             Intent i;
-            if (p.isCaptureEnabled()) {
+            if (capture) {
                 File f = new File(getCacheDir(), "shots/" + System.currentTimeMillis() + ".jpg");
                 f.getParentFile().mkdirs();
                 shot = FileProvider.getUriForFile(this, "jp.gardenzukan.files", f);
@@ -180,13 +242,12 @@ public class MainActivity extends Activity {
                 i.setClipData(ClipData.newRawUri("", shot));
                 i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } else i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many);
             startActivityForResult(i, FILES);
         } catch (ActivityNotFoundException e) {
-            chooser = null; cb.onReceiveValue(null);
+            chooser.onReceiveValue(null); chooser = null;
             js("show('カメラや写真のアプリが見つかりません',true)");
         }
-        return true;
     }
 
     @Override
@@ -393,7 +454,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void deletePhotos(String list) throws Exception {
             JSONArray a = new JSONArray(list);
-            for (int i = 0; i < a.length(); i++) local("photos/" + a.getString(i)).delete();
+            for (int i = 0; i < a.length(); i++) { local("photos/" + a.getString(i)).delete(); new File(getCacheDir(), "thumbs/" + a.getString(i)).delete(); }
         }
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         /** つなぐ相手のアドレス（リンクから開いたとき。1 回だけ渡す） */

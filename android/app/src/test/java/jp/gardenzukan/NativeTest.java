@@ -54,7 +54,7 @@ public class NativeTest {
     int status(String path) { int s = a.serve(Uri.parse(MainActivity.ORIGIN + path)).getStatusCode(); return s == 404 ? 404 : 200; }
 
     @Test public void assetsAndPairing() {
-        for (String f : new String[]{"index.html", "app.js", "data/catalog.txt", "data/cultivars.txt", "data/ai.txt"}) assertEquals(f, 200, status(f));
+        for (String f : new String[]{"index.html", "app.js", "photos.js", "data/catalog.txt", "data/cultivars.txt", "data/ai.txt"}) assertEquals(f, 200, status(f));
         assertEquals("http://192.168.1.5:8765/abcdefgh1234", n.pairing());
         assertEquals("", n.pairing());
         assertFalse(n.version().isEmpty());
@@ -76,6 +76,42 @@ public class NativeTest {
             assertThrows(java.io.IOException.class, () -> MainActivity.http("GET", u + "/none", null));
         } finally { s.close(); }
         assertThrows(java.io.IOException.class, () -> MainActivity.http("GET", "http://8.8.8.8/x", null));
+    }
+
+    @Test public void thumbs() throws Exception {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        android.graphics.Bitmap.createBitmap(2000, 1000, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, o);
+        assertEquals(404, status("thumbs/" + REL));
+        assertTrue(n.savePhoto(REL, Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP)));
+        assertEquals(200, status("thumbs/" + REL));
+        assertTrue(new File(a.getCacheDir(), "thumbs/" + REL).isFile());
+        android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeFile(new File(a.getCacheDir(), "thumbs/" + REL).getPath());
+        assertEquals("1000x500", b.getWidth() + "x" + b.getHeight());
+        assertEquals(404, status("thumbs/../garden.json"));
+        n.deletePhotos("[\"" + REL + "\"]");
+        assertEquals(404, status("thumbs/" + REL));
+        assertFalse(new File(a.getCacheDir(), "thumbs/" + REL).exists());
+    }
+
+    @Test public void cameraPermission() {
+        org.robolectric.shadows.ShadowActivity s = org.robolectric.Shadows.shadowOf(a);
+        android.webkit.WebChromeClient.FileChooserParams p = new android.webkit.WebChromeClient.FileChooserParams() {
+            public int getMode() { return MODE_OPEN; } public String[] getAcceptTypes() { return new String[0]; } public boolean isCaptureEnabled() { return true; }
+            public CharSequence getTitle() { return ""; } public String getFilenameHint() { return null; } public Intent createIntent() { return null; } };
+        boolean[] got = new boolean[1];
+        // 許可がないうちは、カメラを開かずに聞く。断られたら、写真なしで終わる
+        a.choose(x -> got[0] = x == null, p);
+        for (Intent i; (i = s.getNextStartedActivity()) != null; ) assertNotEquals(android.provider.MediaStore.ACTION_IMAGE_CAPTURE, i.getAction());
+        a.onRequestPermissionsResult(MainActivity.CAMERA, new String[0], new int[0]);
+        assertTrue(got[0]);
+        // 聞いて許可されたら、そのままカメラを開く
+        a = Robolectric.buildActivity(MainActivity.class).create().get(); s = org.robolectric.Shadows.shadowOf(a);
+        a.choose(x -> { }, p);
+        s.grantPermissions(android.Manifest.permission.CAMERA);
+        a.onRequestPermissionsResult(MainActivity.CAMERA, new String[0], new int[0]);
+        Intent i = s.getNextStartedActivity();
+        while (i != null && !android.provider.MediaStore.ACTION_IMAGE_CAPTURE.equals(i.getAction())) i = s.getNextStartedActivity();
+        assertNotNull(i);
     }
 
     @Test public void aiKey() {

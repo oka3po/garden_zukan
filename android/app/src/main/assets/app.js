@@ -80,17 +80,20 @@ function choose(id, fn) { onFiles = fn; $(id).value = ''; $(id).click(); }
 $('shot').onchange = $('pick').onchange = e => { const f = [...e.target.files]; if (f.length && onFiles) onFiles(f); };
 
 // ------------------------------------------------------------ 画面の切り替え
-const TABS = [['list', '🌿', '植物'], ['add', '＋', '登録'], ['sync', '⇄', '同期']];
+const TABS = [['list', '🌿', '植物'], ['add', '＋', '登録'], ['photo', '📷', '写真'], ['sync', '⇄', '同期']];
 let tab = 'list', overs = [];
 function go(t) { tab = t; overs = []; draw(); $('view').scrollTop = 0; }
 function draw() {
+  const y = $('view').scrollTop;
   $('nav').replaceChildren(...TABS.map(([k, i, n]) => h('button', { className: k === tab ? 'on' : '', onclick: () => go(k) }, h('span', i), n)));
-  $('view').replaceChildren(...{ list: listView, add: addView, sync: syncView }[tab]());
+  $('view').replaceChildren(...{ list: listView, add: addView, photo: photosView, sync: syncView }[tab]());
+  $('view').scrollTop = y;
   drawOver();
 }
 function drawOver(keep) {
   const o = $('over'), top = overs[overs.length - 1], y = o.scrollTop;
   o.hidden = !top;
+  if (cam && top !== cam.view) camStop();
   o.replaceChildren(...top ? top() : []);
   o.scrollTop = keep ? y : 0;
 }
@@ -168,6 +171,7 @@ function detail(id) {
     wait ? h('p.sub', 'まだ届いていない写真が ' + wait + ' 枚あります（同期すると届きます）') : '',
     h('div.row', { style: 'margin-top:12px' }, act('💧', '水やり', '水やり', lastLog(p, '水やり') === today()), act('🌱', '肥料', '肥料', lastLog(p, '肥料') === today()), act('✿', '咲いた', '咲いた', p.blooms.includes(today()))),
     h('div.row', { style: 'margin-top:8px' }, h('button.grow', { onclick: () => choose('shot', f => addPhotos(id, f)) }, '📷 写真を撮る'), h('button.grow', { onclick: () => choose('pick', f => addPhotos(id, f)) }, '🖼 写真から選ぶ')),
+    pics.length ? h('div.row', { style: 'margin-top:8px' }, pics.length > 1 ? h('button.grow', { onclick: () => openCompare(id) }, '成長を比べる') : '', h('button.grow', { onclick: () => openCamera(id) }, '同じ角度で撮る')) : '',
     h('button', { style: 'width:100%;margin-top:8px', onclick: () => { aiState.draft = ''; aiState.photo = false; aiState.key = false; open(() => aiView(id)); } }, '💬 この植物について AI に質問'),
     rel.length ? h('div', h('h2', m + ' 月の作業'), rel.map(t => h('p', h('b', t.kind + '　'), t.text))) : '',
     h('h2', '花の時期'), h('div.months', Array.from({ length: 12 }, (_, i) => i + 1).map(i => h('i' + (e && e.flowers.includes(i) ? '.f' : '') + (i === m ? '.now' : ''), i + (mine.has(i) ? '✿' : '')))),
@@ -230,11 +234,19 @@ async function aiAsk(body) {
   return aiRead(...first);
 }
 const aiState = { wait: '', key: false, photo: false, draft: '' };
+/** キーを入れるところ。done: 保存したあとにすること */
+function keySetup(done) {
+  const key = h('input', { type: 'password', placeholder: 'ここにキーを貼り付け', 'aria-label': 'Gemini のキー', autocomplete: 'off' });
+  return h('div.item', h('p', 'Google の Gemini を使います。はじめに 1 回だけ、キーを入れてください。'),
+      h('ol', { style: 'padding-left:1.3em' }, h('li', '「キーを作るページ」を開き、Google アカウントでログインして「API キーを作成」を押します。'), h('li', 'できたキーをコピーして、下に貼り付けます。')),
+      h('button', { onclick: () => Native.browse('https://aistudio.google.com/apikey') }, 'キーを作るページ'), h('div.row', { style: 'margin:8px 0' }, key, h('button.main', { onclick: () => { const k = key.value.trim(); if (!/^[!-~]+$/.test(k)) return show('キーを貼り付けてください', true); db.aiKey = k; if (save()) show('キーを保存しました'); done(); } }, '保存')),
+      db.aiKey ? h('button.danger', { onclick: () => { if (confirm('このスマホからキーを消しますか？')) { delete db.aiKey; save(); drawOver(true); } } }, 'キーを消す') : '',
+      h('p.sub', 'キーはこのスマホの中にだけ保存します。質問したときは、質問と、この植物の名前・場所・手入れの記録・メモ（チェックを付けたときは写真も）を Google に送ります。無料の枠では、送った内容が Google のサービスの改善に使われ、担当者が読むこともあります。人に知られたくないことは、質問やメモに書かないでください。'));
+}
 function aiView(id) {
   const p = byId(id); if (!p) return [head('AI に質問')];
   const turns = talks.get(id) || [], again = () => { if (overs.length && $('ask')) { drawOver(true); const o = $('over'); o.scrollTop = o.scrollHeight; } };
   const setup = !db.aiKey || aiState.key, waiting = aiState.wait;
-  const key = h('input', { type: 'password', placeholder: 'ここにキーを貼り付け', 'aria-label': 'Gemini のキー', autocomplete: 'off' });
   const text = h('textarea', { id: 'ask', rows: 2, maxLength: 1000, placeholder: '例: つぼみが落ちるのはなぜ？', 'aria-label': '質問', value: aiState.draft, oninput: e => { aiState.draft = e.target.value; } });
   const pic = [...p.photos].filter(r => files.has(r)).sort((a, b) => a.split('/').pop() < b.split('/').pop() ? 1 : -1)[0];
   const send = async q => {
@@ -250,11 +262,7 @@ function aiView(id) {
   };
   const keep = i => { const now = byId(id); if (!now) return; const add = '【AI に質問 ' + today() + '】' + turns[i - 1].text + '\n' + turns[i].text; if ((now.note || '').includes(add)) return show('この答えは、もうメモにあります'); now.note = (now.note || '').trim() ? now.note.trimEnd() + '\n\n' + add : add; if (save()) show('この植物のメモに残しました'); };
   return [head('AI に質問', h('button', { onclick: () => { aiState.key = !aiState.key; drawOver(true); } }, 'キーの設定')), h('h1', title(p)),
-    setup ? h('div.item', h('p', 'Google の Gemini を使います。はじめに 1 回だけ、キーを入れてください。'),
-      h('ol', { style: 'padding-left:1.3em' }, h('li', '「キーを作るページ」を開き、Google アカウントでログインして「API キーを作成」を押します。'), h('li', 'できたキーをコピーして、下に貼り付けます。')),
-      h('button', { onclick: () => Native.browse('https://aistudio.google.com/apikey') }, 'キーを作るページ'), h('div.row', { style: 'margin:8px 0' }, key, h('button.main', { onclick: () => { const k = key.value.trim(); if (!/^[!-~]+$/.test(k)) return show('キーを貼り付けてください', true); db.aiKey = k; aiState.key = false; if (save()) show('キーを保存しました。質問できます'); drawOver(true); } }, '保存')),
-      db.aiKey ? h('button.danger', { onclick: () => { if (confirm('このスマホからキーを消しますか？')) { delete db.aiKey; save(); drawOver(true); } } }, 'キーを消す') : '',
-      h('p.sub', 'キーはこのスマホの中にだけ保存します。質問と、この植物の名前・場所・手入れの記録・メモ（チェックを付けたときは写真も）を Google に送ります。無料の枠では、送った内容が Google のサービスの改善に使われ、担当者が読むこともあります。人に知られたくないことは、質問やメモに書かないでください。')) : '',
+    setup ? keySetup(() => { aiState.key = false; drawOver(true); }) : '',
     ...turns.map((t, i) => t.mine ? h('div.say.me', t.text) : h('div.say', t.text, h('button', { onclick: () => keep(i) }, 'メモに残す'))),
     waiting === id ? h('div.say', '考えています…') : '',
     turns.length || setup ? '' : h('div.chips.wrap', AI_SAMPLES.map(q => h('button', { onclick: () => send(q) }, q))),
@@ -267,13 +275,15 @@ async function addPhotos(id, list) {
   try { for (const f of list) { const when = await takenAt(f), b = await shrink(f, 2400), p = byId(id); if (!p) break; keepPhoto(p, b, when); n++; } } catch (e) { show(e.message, true); }
   if (n && save()) { show('写真を ' + n + ' 枚入れました'); drawOver(true); }
 }
-function photoView(id, rel) {
+/** nav: アルバムから開いたとき { newer, older }（となりの写真へ） */
+function photoView(id, rel, nav) {
   const p = byId(id); if (!p) return [head('写真')];
   const fix = fn => { fn(); save(); back(); };
-  return [head(photoDay(rel).replace(/-/g, '/')), h('img', { src: 'photos/' + rel, style: 'width:100%;border-radius:12px', alt: '' }),
+  return [head(slash(photoDay(rel))), h('img', { src: 'photos/' + rel, style: 'width:100%;border-radius:12px', alt: '' }),
+    nav ? h('div.row', { style: 'margin-top:8px' }, h('button', { disabled: !nav.newer, onclick: nav.newer, 'aria-label': '新しい写真へ' }, '←'), h('button.grow', { style: 'overflow:hidden;text-overflow:ellipsis', onclick: () => open(() => detail(id)) }, title(p)), h('button', { disabled: !nav.older, onclick: nav.older, 'aria-label': '古い写真へ' }, '→')) : '',
     h('div.row.wrap', { style: 'margin-top:12px' }, h('button', { onclick: () => fix(() => p.photos = [rel, ...p.photos.filter(x => x !== rel)]) }, '表紙にする'),
       h('button', { onclick: () => fix(() => p.bloomPhotos = p.bloomPhotos.includes(rel) ? p.bloomPhotos.filter(x => x !== rel) : [...p.bloomPhotos, rel]) }, p.bloomPhotos.includes(rel) ? '✿ 開花の印を外す' : '✿ 開花の写真にする'),
-      h('button.danger', { onclick: () => { if (confirm('この写真を外しますか？')) fix(() => { p.photos = p.photos.filter(x => x !== rel); p.bloomPhotos = p.bloomPhotos.filter(x => x !== rel); db.pending = db.pending.filter(x => x !== rel); }); } }, '写真を外す'))];
+      h('button.danger', { onclick: () => { if (confirm('この写真を外しますか？')) fix(() => { p.photos = p.photos.filter(x => x !== rel); p.bloomPhotos = p.bloomPhotos.filter(x => x !== rel); db.pending = db.pending.filter(x => x !== rel); }); } }, '写真を外す'))].filter(Boolean);
 }
 function edit(id) {
   const p = byId(id); if (!p) return [head('編集')];
@@ -486,7 +496,7 @@ function autoPrepare() {
   if (u && u.sha && readyVer !== u.version && auto() && Native.canInstall() && !Native.metered()) prepare().catch(() => { });
 }
 /** アプリを閉じたときに Java 側から呼ばれる。入れてよければ版を返す */
-window._idle = () => readyVer && update() && readyVer === update().version && auto() && !busy && !reading && !items.length && !calls.size && !document.querySelector('#over textarea') ? readyVer : '';
+window._idle = () => readyVer && update() && readyVer === update().version && auto() && !busy && !reading && !items.length && !sorting.length && !cam && !calls.size && !document.querySelector('#over textarea') ? readyVer : '';
 async function getUpdate() {
   const u = update(); if (!u) return;
   if (!u.sha) { Native.browse(u.url); return show('ダウンロードが終わったら、GardenZukan.apk を開いて入れてください'); }
@@ -494,7 +504,7 @@ async function getUpdate() {
     if (confirm('はじめに 1 回だけ、許可が必要です。\n次の画面で「ガーデニング図鑑」の「この提供元のアプリを許可」をオンにして、戻ってきてください。')) { wanted = true; Native.allowInstall(); }
     return;
   }
-  if (items.length && !confirm('登録していない植物が ' + items.length + ' 件あります。更新すると消えます。続けますか？')) return;
+  if (items.length + sorting.length && !confirm('登録の途中の植物や写真が ' + (items.length + sorting.length) + ' 件あります。更新すると消えます。続けますか？')) return;
   try {
     if (readyVer !== u.version) await prepare();
     show('更新しています。アプリが閉じたら、開き直してください'); await ask('install', u.version);
