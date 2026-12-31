@@ -46,6 +46,7 @@ jobs:
         run: |
           node android/test/sync.test.js
           node --check android/app/src/main/assets/app.js
+          node --check android/app/src/main/assets/photos.js
           cd android
           ./gradlew --no-daemon testDebugUnitTest
           if [ -n "$ANDROID_KEY" ]; then

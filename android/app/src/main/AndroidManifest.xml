@@ -5,6 +5,8 @@
     <!-- アプリが自分を新しい版にする（Android 12 以降は、許可されていれば確認の画面も出ない） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- 「同じ角度で撮る」で、アプリの中にカメラの映像を出す -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- パソコンとは家の Wi-Fi の中で http で話す（usesCleartextTraffic） -->
     <application android:label="ガーデニング図鑑" android:icon="@mipmap/ic_launcher" android:theme="@style/App"
